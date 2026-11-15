@@ -332,6 +332,45 @@ class GatedDashboardApi implements DashboardApiBase {
   }
 }
 
+/// [DashboardApiBase] whose `getTrend` gates only its *first* call on
+/// [gate] before returning; every later call resolves immediately. Lets a
+/// test simulate two rapid trend fetches (e.g. two `setGroupBy` calls, or a
+/// `setGroupBy` racing a `setCurrency`) resolving out of request order —
+/// the one issued *last* finishes before the gated first one is released.
+/// Mirrors `GatedInsightsApi.project`'s "only the first call gates"
+/// semantics exactly, for the same reason (see its doc comment):
+/// gating every call would deadlock a test that awaits the second call
+/// before completing [gate].
+class GatedTrendDashboardApi implements DashboardApiBase {
+  final gate = Completer<void>();
+  final Object? trendError;
+  int _getTrendCallCount = 0;
+
+  GatedTrendDashboardApi({this.trendError});
+
+  @override
+  Future<DashboardData> getDashboard(String currency) async => dashboardFor(currency);
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async {
+    _getTrendCallCount++;
+    if (_getTrendCallCount == 1) {
+      await gate.future;
+    }
+    if (trendError != null) {
+      throw trendError!;
+    }
+    // The series' key encodes groupBy so a test can tell which call's
+    // result ended up written to the provider, not just that *a* result
+    // was written.
+    return GroupedTrend(series: [
+      TrendSeries(key: groupBy, points: [
+        TrendSeriesPoint(takenAt: DateTime(2026, 10, 1), value: 500.0),
+      ]),
+    ]);
+  }
+}
+
 /// [InsightsApiBase] whose `project` waits on [gate] before returning, so a
 /// test can interleave another call (e.g. switching the projection horizon)
 /// while a projection fetch is in flight. Only the *first* call gates: it

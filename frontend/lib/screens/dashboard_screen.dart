@@ -16,15 +16,7 @@ import '../widgets/sign_out_button.dart';
 /// The app's landing screen: a hero net-worth figure, a trend sparkline, a
 /// drift alert when allocations are off target, and a per-account
 /// breakdown — all in the currently selected display currency.
-class DashboardScreen extends StatelessWidget {
-  /// Display label for each of [groupByOptions], in the same order.
-  static const Map<String, String> _groupByLabels = {
-    'none': 'Total',
-    'account': 'By Account',
-    'asset_class': 'By Asset Class',
-    'currency': 'By Currency',
-  };
-
+class DashboardScreen extends StatefulWidget {
   final ImagePickerService imagePickerService;
   final DocumentPickerService documentPickerService;
 
@@ -34,6 +26,51 @@ class DashboardScreen extends StatelessWidget {
     DocumentPickerService? documentPickerService,
   })  : imagePickerService = imagePickerService ?? RealImagePickerService(),
         documentPickerService = documentPickerService ?? RealDocumentPickerService();
+
+  @override
+  State<DashboardScreen> createState() => _DashboardScreenState();
+}
+
+class _DashboardScreenState extends State<DashboardScreen> {
+  /// Display label for each of [groupByOptions], in the same order.
+  static const Map<String, String> _groupByLabels = {
+    'none': 'Total',
+    'account': 'By Account',
+    'asset_class': 'By Asset Class',
+    'currency': 'By Currency',
+  };
+
+  late final DashboardProvider _provider;
+
+  @override
+  void initState() {
+    super.initState();
+    // A trend-fetch failure (Finding 2) leaves `state` at `loaded` and only
+    // sets `errorMessage` — nothing in build() would otherwise show it.
+    // Listening (rather than checking in build) fires once per failure,
+    // including a repeat failure with the same message. A load()-level
+    // failure (state == error) already has its own full-screen Retry UI,
+    // so it's deliberately not re-shown here too.
+    _provider = context.read<DashboardProvider>()..addListener(_onProviderChanged);
+  }
+
+  @override
+  void dispose() {
+    _provider.removeListener(_onProviderChanged);
+    super.dispose();
+  }
+
+  void _onProviderChanged() {
+    final message = _provider.errorMessage;
+    if (_provider.state != LoadState.loaded || message == null) return;
+    _provider.clearErrorMessage();
+    _showError(message);
+  }
+
+  void _showError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -81,7 +118,7 @@ class DashboardScreen extends StatelessWidget {
   /// be called from here rather than from the pushed screen's `initState`.
   Future<void> _pickAndReview(BuildContext context) async {
     final router = GoRouter.of(context);
-    final picked = await imagePickerService.pickImage();
+    final picked = await widget.imagePickerService.pickImage();
     if (!context.mounted) return;
     if (picked != null) {
       router.push('/upload', extra: picked);
@@ -93,7 +130,7 @@ class DashboardScreen extends StatelessWidget {
   /// one produced the bytes/filename/mimeType it's handed.
   Future<void> _pickDocumentAndReview(BuildContext context) async {
     final router = GoRouter.of(context);
-    final picked = await documentPickerService.pickDocument();
+    final picked = await widget.documentPickerService.pickDocument();
     if (!context.mounted) return;
     if (picked != null) {
       router.push('/upload', extra: picked);
@@ -148,7 +185,7 @@ class DashboardScreen extends StatelessWidget {
         const SizedBox(height: 16),
         _buildGroupBySelector(provider),
         const SizedBox(height: 12),
-        GroupedTrendChart(series: provider.groupedTrend?.series ?? []),
+        GroupedTrendChart(series: _visibleSeries(provider, data)),
         // Account filtering is only meaningful once the trend is already
         // split by account — in the other three modes there's nothing for
         // the chips to filter, so they're omitted entirely (v1 limitation).
@@ -164,6 +201,26 @@ class DashboardScreen extends StatelessWidget {
         AccountBreakdownList(data: data),
       ],
     );
+  }
+
+  /// The trend series the chart should actually render: all of
+  /// `provider.groupedTrend.series` normally, or — while `groupBy ==
+  /// 'account'` and one or more account chips are selected — only the
+  /// series whose key matches a selected account's *name*. Series in
+  /// `group_by=account` mode are keyed by account name (a `String`) while
+  /// `selectedAccountIds` holds account ids (`int`s), so the match goes
+  /// through `data.accounts` to map id -> name. Two accounts sharing the
+  /// same name is a known, accepted limitation, not handled here.
+  List<TrendSeries> _visibleSeries(DashboardProvider provider, DashboardData data) {
+    final series = provider.groupedTrend?.series ?? [];
+    if (provider.groupBy != 'account' || provider.selectedAccountIds.isEmpty) {
+      return series;
+    }
+    final selectedNames = {
+      for (final account in data.accounts)
+        if (provider.selectedAccountIds.contains(account.accountId)) account.name,
+    };
+    return [for (final s in series) if (selectedNames.contains(s.key)) s];
   }
 
   /// A segmented pill control for [groupByOptions], driving

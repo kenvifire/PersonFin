@@ -48,6 +48,16 @@ class DashboardProvider extends ChangeNotifier {
   /// leak into the next user's session).
   int _generation = 0;
 
+  /// Bumped by every [_loadTrend] call (so by [load]/[setGroupBy]/
+  /// [setCurrency], which all route through it); a `getTrend` response
+  /// belonging to an older trend-generation is dropped instead of
+  /// written, so switching [groupBy] (or [currency]) before an earlier
+  /// trend fetch resolves can never let that stale result overwrite the
+  /// newer one — mirrors `ProjectionProvider._generation`'s role, scoped
+  /// specifically to trend fetches rather than widening [_generation]
+  /// itself (which also guards [load]/[refreshDrift]).
+  int _trendGeneration = 0;
+
   /// Fetches the dashboard and drift data concurrently for [currency]. On
   /// success, updates [data]/[drift] and sets [state] to
   /// [LoadState.loaded]. If either request throws an [ApiException], sets
@@ -80,12 +90,18 @@ class DashboardProvider extends ChangeNotifier {
   /// preference, not user data, so it's kept.
   void reset() {
     _generation++;
+    // Also invalidates any trend fetch still in flight, for the same
+    // reason `_generation` invalidates `load()`/`refreshDrift()` — a
+    // response belonging to a signed-out session must never land after
+    // the reset.
+    _trendGeneration++;
     state = LoadState.loading;
     data = null;
     drift = [];
     errorMessage = null;
     groupBy = 'none';
     groupedTrend = null;
+    trendLoading = false;
     selectedAccountIds = {};
     notifyListeners();
   }
@@ -132,21 +148,39 @@ class DashboardProvider extends ChangeNotifier {
   }
 
   /// Fetches [groupedTrend] for the current [currency]/[groupBy]. A failed
-  /// fetch doesn't blank an already-loaded dashboard; the chart card shows
-  /// its own retry affordance instead.
+  /// fetch doesn't blank an already-loaded dashboard (`state`/`data` are
+  /// left alone) — the failure is surfaced via [errorMessage] instead, for
+  /// the screen to show as a SnackBar, same as other screens in this app.
+  ///
+  /// Guarded by [_trendGeneration] rather than the shared [_generation]:
+  /// two rapid trend fetches (e.g. [setGroupBy] called twice before the
+  /// first resolves, or racing a [setCurrency] call) must resolve to
+  /// whichever was issued *last*, not whichever happens to land last. Only
+  /// the current request's result/error is written; a stale request's
+  /// result/error is silently discarded.
   Future<void> _loadTrend() async {
-    final generation = _generation;
+    final requestId = ++_trendGeneration;
     trendLoading = true;
     notifyListeners();
     try {
       final trend = await _dashboardApi.getTrend(currency, groupBy);
-      if (generation != _generation) return;
+      if (requestId != _trendGeneration) return;
       groupedTrend = trend;
-    } on ApiException {
-      // See doc comment.
+    } on ApiException catch (e) {
+      if (requestId != _trendGeneration) return;
+      errorMessage = e.message;
     } finally {
-      if (generation == _generation) trendLoading = false;
+      if (requestId == _trendGeneration) trendLoading = false;
     }
     notifyListeners();
+  }
+
+  /// Marks a failed trend fetch's [errorMessage] as shown, without
+  /// notifying — called by the screen right after it surfaces the
+  /// message, so the same failure isn't shown again on a later rebuild
+  /// while a *repeat* failure (even with an identical message) still is.
+  /// Mirrors `InsightsProvider.clearErrorMessage`.
+  void clearErrorMessage() {
+    errorMessage = null;
   }
 }

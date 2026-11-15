@@ -167,5 +167,71 @@ void main() {
       provider.toggleAccountFilter(7);
       expect(provider.selectedAccountIds, isEmpty);
     });
+
+    // Review Focus (Finding 2): two rapid trend fetches must resolve to
+    // whichever was *issued* last, not whichever happens to *land* last.
+    // `_generation` alone doesn't guard this — it's only bumped by
+    // `reset()` — so two `setGroupBy` calls (or a `setGroupBy` racing a
+    // `setCurrency`) shared the same generation and whichever response
+    // arrived last won, regardless of request order.
+    test(
+        "two rapid setGroupBy calls resolve to the one issued last, even when its "
+        'response arrives before the earlier call\'s', () async {
+      final dashboardApi = GatedTrendDashboardApi();
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+
+      final firstCall = provider.setGroupBy('account'); // getTrend call #1: gated, never resolves here
+      await provider.setGroupBy('asset_class'); // getTrend call #2: resolves immediately
+
+      expect(provider.groupBy, 'asset_class');
+      expect(provider.groupedTrend!.series.single.key, 'asset_class');
+      expect(provider.trendLoading, false);
+
+      // Now let the stale (account) response land, well after the
+      // asset_class response already won.
+      dashboardApi.gate.complete();
+      await firstCall;
+
+      expect(provider.groupBy, 'asset_class');
+      // Without the per-trend generation guard, this would be 'account'.
+      expect(provider.groupedTrend!.series.single.key, 'asset_class');
+      expect(provider.trendLoading, false);
+    });
+
+    test('a thrown ApiException from getTrend sets errorMessage instead of silently vanishing',
+        () async {
+      final dashboardApi =
+          FakeDashboardApi(trendError: ApiException(500, 'Trend temporarily unavailable'));
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+
+      await provider.load();
+
+      // The dashboard/drift fetch itself succeeded, so the main view stays
+      // loaded — only the trend fetch failed, surfaced via errorMessage
+      // (e.g. for the screen to show as a SnackBar) rather than swallowed.
+      expect(provider.state, LoadState.loaded);
+      expect(provider.errorMessage, 'Trend temporarily unavailable');
+      expect(provider.trendLoading, false);
+    });
+
+    test('reset() clears trendLoading left stuck true by a trend fetch still in flight',
+        () async {
+      final dashboardApi = GatedTrendDashboardApi();
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+
+      final pending = provider.setGroupBy('account');
+      expect(provider.trendLoading, true);
+
+      provider.reset();
+      expect(provider.trendLoading, false);
+
+      dashboardApi.gate.complete();
+      await pending;
+
+      // The stale in-flight fetch resolving afterwards must not flip
+      // trendLoading back on, nor write its result.
+      expect(provider.trendLoading, false);
+      expect(provider.groupedTrend, isNull);
+    });
   });
 }

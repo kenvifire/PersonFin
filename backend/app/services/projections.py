@@ -100,9 +100,11 @@ def _build_prompt(
     suggestion: str,
     horizon_years: int,
 ) -> str:
+    by_asset_class = {k: _round(v) for k, v in dashboard.by_asset_class.items()}
     return (
         f"{PROJECTIONS_PROMPT_INSTRUCTIONS}\n\n"
         f"Net worth: {_fmt(dashboard.net_worth)} {dashboard.currency}\n"
+        f"By asset class ({dashboard.currency}): {json.dumps(by_asset_class)}\n"
         f"Target asset class: {drift_flag.asset_class} "
         f"(target {_fmt(drift_flag.target_pct)}%, actual {_fmt(drift_flag.actual_pct)}%)\n"
         f"Suggestion: {suggestion}\n"

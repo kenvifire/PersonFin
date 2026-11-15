@@ -14,8 +14,56 @@ def _dashboard():
     )
 
 
+def _dashboard_with_allocation():
+    return DashboardOut(
+        net_worth=1000.0,
+        currency="USD",
+        by_asset_class={"equity": 800.0, "bond": 200.0},
+        by_country={},
+        accounts=[],
+        trend=[],
+    )
+
+
 def _drift_flag():
     return DriftFlag(asset_class="crypto", target_pct=10.0, actual_pct=16.0, delta_pct=6.0)
+
+
+def test_openai_projection_generator_prompt_includes_full_allocation_breakdown():
+    # Review Focus (Finding 3): the prompt must carry the user's full
+    # by_asset_class breakdown, not just the one target asset class named
+    # in the drift flag — otherwise the model has no idea what "project
+    # the current allocation forward unchanged" even means for every other
+    # asset class in the portfolio.
+    captured_requests = []
+
+    def handler(request):
+        captured_requests.append(request)
+        body = {"choices": [{"message": {"content": json.dumps({
+            "unchanged_path": [{"year": 0, "value": 1000.0}],
+            "suggested_path": [{"year": 0, "value": 1000.0}],
+            "reasoning": "x",
+            "assumed_returns": {},
+        })}}]}
+        return httpx.Response(200, json=body)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    generator = OpenAIProjectionGenerator(api_key="k", client=client)
+
+    generator.generate(
+        dashboard=_dashboard_with_allocation(),
+        drift_flag=_drift_flag(),
+        suggestion="Trim crypto to target.",
+        horizon_years=5,
+    )
+
+    assert len(captured_requests) == 1
+    payload = json.loads(captured_requests[0].content)
+    prompt = payload["messages"][0]["content"]
+    assert "equity" in prompt
+    assert "800.0" in prompt or "800.00" in prompt
+    assert "bond" in prompt
+    assert "200.0" in prompt or "200.00" in prompt
 
 
 def test_openai_projection_generator_parses_valid_response():

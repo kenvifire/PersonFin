@@ -9,6 +9,8 @@ import 'package:personfin/auth/auth_service.dart';
 import 'package:personfin/auth/google_auth_service.dart';
 import 'package:personfin/models/user.dart';
 import 'package:personfin/providers/dashboard_provider.dart';
+import 'package:personfin/providers/insights_provider.dart';
+import 'package:personfin/providers/todos_provider.dart';
 import 'package:personfin/router.dart';
 
 import 'fakes.dart';
@@ -135,6 +137,43 @@ void main() {
 
       expect(currentLocation(router), '/login');
       expect(find.text('Sign in with Google'), findsOneWidget);
+    });
+
+    testWidgets(
+        'navigating to /insights/project with a null extra (as on a reload or deep link, where '
+        "go_router can't restore a record-typed extra) redirects to /insights instead of "
+        'crashing on the non-nullable cast', (tester) async {
+      final authService = await buildAuthService();
+      await authService.loginWithGoogle('id-token-xyz');
+      final router = buildRouter(authService);
+
+      final dashboardProvider =
+          DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi());
+      await dashboardProvider.load();
+      final insightsProvider =
+          InsightsProvider(insightsApi: FakeInsightsApi(), targetsApi: FakeTargetsApi());
+      await insightsProvider.load();
+      final todosProvider = TodosProvider(todosApi: FakeTodosApi());
+      await todosProvider.load();
+
+      await tester.pumpWidget(MultiProvider(
+        providers: [
+          ChangeNotifierProvider.value(value: dashboardProvider),
+          ChangeNotifierProvider.value(value: insightsProvider),
+          ChangeNotifierProvider.value(value: todosProvider),
+          Provider<GoogleAuthService>.value(value: FakeGoogleAuthService()),
+        ],
+        child: MaterialApp.router(routerConfig: router),
+      ));
+      await tester.pumpAndSettle();
+
+      // No `extra` passed at all — exactly what go_router hands the route
+      // after a web reload or a deep link restores navigation state.
+      router.go('/insights/project');
+      await tester.pumpAndSettle();
+
+      expect(currentLocation(router), '/insights');
+      expect(find.widgetWithText(AppBar, 'Insights'), findsOneWidget);
     });
   });
 }

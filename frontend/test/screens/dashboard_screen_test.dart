@@ -12,6 +12,7 @@ import 'package:personfin/screens/dashboard_screen.dart';
 import 'package:personfin/services/document_picker_service.dart';
 import 'package:personfin/services/image_picker_service.dart';
 import 'package:personfin/widgets/drift_alert_banner.dart';
+import 'package:personfin/widgets/grouped_trend_chart.dart';
 import 'package:personfin/widgets/net_worth_hero.dart';
 import 'package:personfin/widgets/trend_sparkline.dart';
 
@@ -366,6 +367,88 @@ void main() {
 
       expect(find.text('All accounts'), findsOneWidget);
       expect(find.text('Checking'), findsWidgets);
+    });
+
+    // Review Focus (Finding 1): the account filter chips toggled
+    // `selectedAccountIds` but nothing read it — the chart always showed
+    // every series regardless of which chips were selected.
+    testWidgets(
+        'selecting an account chip filters the chart to that account\'s series by name, and '
+        'selecting All accounts restores every series', (tester) async {
+      final dashboardData = DashboardData(
+        netWorth: 1000.0,
+        currency: 'CAD',
+        byAssetClass: {},
+        byCountry: {},
+        accounts: [
+          AccountSummary(accountId: 1, name: 'Bank', asOf: null, value: 600.0),
+          AccountSummary(accountId: 2, name: 'Broker', asOf: null, value: 400.0),
+        ],
+        trend: [],
+      );
+      final groupedTrend = GroupedTrend(series: [
+        TrendSeries(key: 'Bank', points: [
+          TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 600.0),
+        ]),
+        TrendSeries(key: 'Broker', points: [
+          TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 400.0),
+        ]),
+      ]);
+      final dashboardApi = FakeDashboardApi(fixedData: dashboardData, fixedTrend: groupedTrend);
+      final targetsApi = FakeTargetsApi(fixedDrift: []);
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: targetsApi);
+      await provider.load();
+      await provider.setGroupBy('account');
+
+      await tester.pumpWidget(buildSubject(provider).widget);
+      await tester.pumpAndSettle();
+
+      // Before selecting any chip ("All accounts" is selected by
+      // default): both series render.
+      expect(
+        tester.widget<GroupedTrendChart>(find.byType(GroupedTrendChart)).series.map((s) => s.key),
+        containsAll(['Bank', 'Broker']),
+      );
+
+      // Deselect "All accounts" by selecting "Broker" instead.
+      await tester.tap(find.widgetWithText(FilterChip, 'Broker'));
+      await tester.pumpAndSettle();
+
+      final filtered =
+          tester.widget<GroupedTrendChart>(find.byType(GroupedTrendChart)).series;
+      expect(filtered.map((s) => s.key), ['Broker']);
+
+      // Re-selecting "All accounts" clears the filter and restores both.
+      await tester.tap(find.widgetWithText(FilterChip, 'All accounts'));
+      await tester.pumpAndSettle();
+
+      final restored =
+          tester.widget<GroupedTrendChart>(find.byType(GroupedTrendChart)).series;
+      expect(restored.map((s) => s.key), containsAll(['Bank', 'Broker']));
+      expect(restored, hasLength(2));
+    });
+
+    // Review Focus (Finding 2): a trend-fetch failure must be surfaced,
+    // not silently swallowed — the dashboard stays loaded (so the rest of
+    // the screen keeps working) and the failure shows as a SnackBar.
+    testWidgets(
+        'a trend-fetch failure while the dashboard is otherwise loaded shows a SnackBar',
+        (tester) async {
+      final dashboardApi = FakeDashboardApi(
+        trendError: ApiException(500, 'Trend temporarily unavailable'),
+      );
+      final targetsApi = FakeTargetsApi(fixedDrift: []);
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: targetsApi);
+
+      // Mounted first (listening for the failure to come), then load() is
+      // called — so the trend failure happens after the screen is already
+      // listening, matching how it occurs in the real app.
+      await tester.pumpWidget(buildSubject(provider).widget);
+      await provider.load();
+      await tester.pumpAndSettle();
+
+      expect(provider.state, LoadState.loaded);
+      expect(find.text('Trend temporarily unavailable'), findsOneWidget);
     });
   });
 }

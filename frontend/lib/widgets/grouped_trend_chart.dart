@@ -42,6 +42,24 @@ class GroupedTrendChart extends StatelessWidget {
 
     final allKeys = [for (final s in series) s.key];
 
+    // Plot every series against one shared, sorted set of dates rather than
+    // each series' own point index — otherwise two series with different
+    // numbers of points (e.g. an account two years old next to one two
+    // months old) would have their first points both land at x=0, visually
+    // misaligning them even though they're different dates. A series
+    // missing an earlier date just has no point there (a gap in its
+    // line), instead of everything compressing to start together.
+    final allDates = <DateTime>{};
+    for (final s in series) {
+      for (final point in s.points) {
+        allDates.add(point.takenAt);
+      }
+    }
+    final sortedDates = allDates.toList()..sort();
+    final dateIndex = <DateTime, int>{
+      for (var i = 0; i < sortedDates.length; i++) sortedDates[i]: i,
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -58,8 +76,8 @@ class GroupedTrendChart extends StatelessWidget {
                 for (final s in series)
                   LineChartBarData(
                     spots: [
-                      for (var i = 0; i < s.points.length; i++)
-                        FlSpot(i.toDouble(), s.points[i].value),
+                      for (final point in s.points)
+                        FlSpot(dateIndex[point.takenAt]!.toDouble(), point.value),
                     ],
                     isCurved: true,
                     color: colorForKey(s.key, allKeys),

@@ -104,7 +104,18 @@ GoRouter buildRouter(
         // than the bottom-nav shell.
         GoRoute(
           path: '/insights/project',
+          // go_router cannot restore a record-typed `extra` across a page
+          // reload or deep link — it comes back `null` in that case. The
+          // route redirects to /insights rather than building
+          // ProjectionScreen (which requires a real assetClass/suggestion)
+          // against a null cast, which would otherwise throw a TypeError.
+          redirect: (c, s) {
+            final extra = s.extra as ({String assetClass, String suggestion})?;
+            return extra == null ? '/insights' : null;
+          },
           builder: (c, s) {
+            // The `redirect` above already sent a null `extra` to
+            // /insights, so by the time `builder` runs it's always real.
             final extra = s.extra as ({String assetClass, String suggestion});
             return ChangeNotifierProvider<ProjectionProvider>(
               create: (ctx) => ProjectionProvider(
