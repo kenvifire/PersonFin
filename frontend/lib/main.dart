@@ -193,6 +193,7 @@ class _MyAppState extends State<MyApp> {
         Provider<GoogleAuthService>.value(value: widget.googleAuthService),
         Provider<UploadsApiBase>.value(value: widget.uploadsApi),
         Provider<AccountsApiBase>.value(value: widget.accountsApi),
+        Provider<InsightsApiBase>.value(value: widget.insightsApi),
         ChangeNotifierProvider<DashboardProvider>.value(value: _dashboardProvider),
         ChangeNotifierProvider<InsightsProvider>.value(value: _insightsProvider),
         ChangeNotifierProvider<TodosProvider>.value(value: _todosProvider),

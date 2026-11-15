@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import 'package:personfin/api/api_client.dart';
@@ -16,6 +17,42 @@ import 'package:personfin/widgets/allocation_bar.dart';
 import 'package:personfin/widgets/todo_list_tile.dart';
 
 import '../fakes.dart';
+
+/// A separate router-aware subject, used only by the action-item navigation
+/// test below — [buildSubject] above deliberately stays router-less (a bare
+/// `MaterialApp(home: InsightsScreen())`) since every other test here taps
+/// nothing that navigates. This one wraps the same two providers in a
+/// minimal `GoRouter` with `/insights` (rendering `InsightsScreen`) and a
+/// `/insights/project` stub, mirroring `dashboard_screen_test.dart`'s
+/// `buildSubject`-with-router pattern.
+({Widget widget, GoRouter router}) buildRoutedSubject(
+  InsightsProvider insightsProvider,
+  TodosProvider todosProvider, {
+  DashboardProvider? dashboardProvider,
+}) {
+  final router = GoRouter(
+    initialLocation: '/insights',
+    routes: [
+      GoRoute(path: '/insights', builder: (c, s) => const InsightsScreen()),
+      GoRoute(
+        path: '/insights/project',
+        builder: (c, s) => const Scaffold(body: Text('Projection Screen')),
+      ),
+    ],
+  );
+  final widget = MultiProvider(
+    providers: [
+      ChangeNotifierProvider<InsightsProvider>.value(value: insightsProvider),
+      ChangeNotifierProvider<TodosProvider>.value(value: todosProvider),
+      ChangeNotifierProvider<DashboardProvider>.value(
+        value: dashboardProvider ??
+            DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
+      ),
+    ],
+    child: MaterialApp.router(routerConfig: router),
+  );
+  return (widget: widget, router: router);
+}
 
 /// Wraps [InsightsScreen] in the two providers it reads. Neither
 /// `InsightsProvider` nor `TodosProvider` has `load()` called
@@ -606,6 +643,40 @@ void main() {
       expect(equityBar().isDrifted, isFalse, reason: 'insights drift re-fetched after the edit');
       expect(dashboardTargetsApi.callCount, 2,
           reason: "dashboard's drift re-fetched after the edit");
+    });
+
+    testWidgets('tapping an action item navigates to /insights/project with its asset class and suggestion',
+        (tester) async {
+      final data = InsightsData(
+        dashboard: DashboardData(
+          netWorth: 1000.0,
+          currency: 'CAD',
+          byAssetClass: {'equity': 650.0, 'bond': 350.0},
+          byCountry: {},
+          accounts: [],
+          trend: [],
+        ),
+        drift: [],
+        narrative: InsightsNarrative(
+          summary: 'Crypto is overweight.',
+          actionItems: [ActionItem(assetClass: 'crypto', suggestion: 'Trim crypto to target.')],
+        ),
+        narrativeUnavailable: false,
+      );
+      final insightsProvider = InsightsProvider(
+        insightsApi: FakeInsightsApi(fixedData: data),
+        targetsApi: FakeTargetsApi(),
+      );
+      await insightsProvider.load();
+      final todosProvider = TodosProvider(todosApi: FakeTodosApi());
+
+      final subject = buildRoutedSubject(insightsProvider, todosProvider);
+      await tester.pumpWidget(subject.widget);
+
+      await tester.tap(find.text('• Trim crypto to target.'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Projection Screen'), findsOneWidget);
     });
   });
 }

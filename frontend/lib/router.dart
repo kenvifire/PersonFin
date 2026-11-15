@@ -2,15 +2,19 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import 'api/accounts_api.dart';
+import 'api/insights_api.dart';
 import 'api/uploads_api.dart';
 import 'auth/auth_service.dart';
 import 'providers/account_detail_provider.dart';
+import 'providers/dashboard_provider.dart';
+import 'providers/projection_provider.dart';
 import 'providers/upload_flow_provider.dart';
 import 'screens/account_detail_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/home_shell.dart';
 import 'screens/insights_screen.dart';
 import 'screens/login_screen.dart';
+import 'screens/projection_screen.dart';
 import 'screens/upload_review_screen.dart';
 import 'services/document_picker_service.dart';
 import 'services/image_picker_service.dart';
@@ -92,6 +96,26 @@ GoRouter buildRouter(
               ..load(int.parse(s.pathParameters['id']!)),
             child: const AccountDetailScreen(),
           ),
+        ),
+        // A fresh ProjectionProvider per visit, scoped to the asset
+        // class/suggestion carried in `extra` — same per-visit pattern as
+        // /upload and /accounts/:id. Top-level (not nested in the
+        // ShellRoute) so it gets its own full-screen back button rather
+        // than the bottom-nav shell.
+        GoRoute(
+          path: '/insights/project',
+          builder: (c, s) {
+            final extra = s.extra as ({String assetClass, String suggestion});
+            return ChangeNotifierProvider<ProjectionProvider>(
+              create: (ctx) => ProjectionProvider(
+                insightsApi: ctx.read<InsightsApiBase>(),
+                assetClass: extra.assetClass,
+                suggestion: extra.suggestion,
+                currency: ctx.read<DashboardProvider>().currency,
+              )..load(),
+              child: ProjectionScreen(suggestion: extra.suggestion),
+            );
+          },
         ),
       ],
     );

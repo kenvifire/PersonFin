@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../models/insights.dart';
@@ -153,7 +154,7 @@ class _InsightsScreenState extends State<InsightsScreen> {
             onTargetChanged: (value) => _updateTarget(provider, target.assetClass, value),
           ),
         const SizedBox(height: 16),
-        _buildNarrativeCard(data.narrative),
+        _buildNarrativeCard(context, data.narrative),
       ],
     );
   }
@@ -182,7 +183,7 @@ class _InsightsScreenState extends State<InsightsScreen> {
   /// `narrativeUnavailable` is true) the backend's own friendly
   /// "temporarily unavailable" fallback — never adding an extra error
   /// banner on top of it.
-  Widget _buildNarrativeCard(InsightsNarrative narrative) {
+  Widget _buildNarrativeCard(BuildContext context, InsightsNarrative narrative) {
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(12),
@@ -193,9 +194,15 @@ class _InsightsScreenState extends State<InsightsScreen> {
             if (narrative.actionItems.isNotEmpty) ...[
               const SizedBox(height: 8),
               for (final item in narrative.actionItems)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child: Text('• ${item.suggestion}'),
+                InkWell(
+                  onTap: () => context.push(
+                    '/insights/project',
+                    extra: (assetClass: item.assetClass, suggestion: item.suggestion),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 2),
+                    child: Text('• ${item.suggestion}'),
+                  ),
                 ),
             ],
           ],
