@@ -20,12 +20,15 @@ from sqlalchemy.orm import Session
 from app.auth.dependencies import get_current_user
 from app.db import get_db
 from app.models import User
+from app.schemas.dashboard import DashboardOut
 from app.schemas.insights import ActionItem, InsightsNarrative, InsightsOut
+from app.schemas.projection import ProjectionHistoryPoint, ProjectionIn, ProjectionOut
 from app.schemas.target import DriftFlag
 from app.services import fx, insights
-from app.services.allocation import compute_drift_from_dashboard, get_or_create_targets
+from app.services.allocation import compute_drift_from_dashboard, get_or_create_targets, normalize_asset_class
 from app.services.dashboard import build_dashboard
 from app.services.insights import InsightGenerationFailed, InsightGenerator
+from app.services.projections import ProjectionFailed, ProjectionGenerator, get_projection_generator
 
 logger = logging.getLogger(__name__)
 
@@ -40,6 +43,15 @@ NARRATIVE_UNAVAILABLE_NARRATIVE = InsightsNarrative(
     summary="Insight commentary is temporarily unavailable — your numbers above are still accurate.",
     action_items=[],
 )
+
+# How many of the dashboard's most recent trend points to include as
+# projection "history" — enough for a short sparkline without sending the
+# user's entire history to the client on every projection request.
+PROJECTION_HISTORY_WINDOW = 12
+PROJECTION_DISCLAIMER = (
+    "AI-generated estimate based on assumed average returns — not a guarantee or financial advice."
+)
+PROJECTION_UNAVAILABLE_DETAIL = "Couldn't generate a projection right now, try again."
 
 
 def _only_drifted_action_items(narrative: InsightsNarrative, drift: list[DriftFlag]) -> InsightsNarrative:
@@ -111,3 +123,82 @@ def get_insights(
             narrative=NARRATIVE_UNAVAILABLE_NARRATIVE,
             narrative_unavailable=True,
         )
+
+
+def _target_and_actual_pct(asset_class: str, dashboard: DashboardOut, targets: list) -> tuple[float, float]:
+    """Target and actual allocation percentages for `asset_class`, computed
+    directly from `targets` + `dashboard` rather than requiring a
+    `DriftFlag` to already exist for it — `get_or_create_targets` always
+    seeds every `ASSET_CLASSES` member, so this never fails even when the
+    class isn't currently drifted. `dashboard.net_worth == 0` is already
+    rejected by the route before this helper runs, so the division below
+    is safe."""
+    target_pct = next((t.target_pct for t in targets if t.asset_class == asset_class), 0.0)
+    actual_pct = dashboard.by_asset_class.get(asset_class, 0.0) / dashboard.net_worth * 100
+    return target_pct, actual_pct
+
+
+@router.post("/project", response_model=ProjectionOut)
+def project_insight(
+    body: ProjectionIn,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    fx_provider: fx.FXRateProvider = Depends(fx.get_fx_provider),
+    projection_generator: ProjectionGenerator = Depends(get_projection_generator),
+) -> ProjectionOut:
+    if body.currency not in fx.SUPPORTED_CURRENCIES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unsupported currency: {body.currency}",
+        )
+
+    try:
+        normalized_asset_class = normalize_asset_class(body.asset_class)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    dashboard = build_dashboard(db, current_user.id, body.currency, fx_provider)
+
+    if dashboard.net_worth == 0:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="No holdings yet to project from",
+        )
+
+    targets = get_or_create_targets(db, current_user.id)
+    target_pct, actual_pct = _target_and_actual_pct(normalized_asset_class, dashboard, targets)
+    drift_flag = DriftFlag(
+        asset_class=normalized_asset_class,
+        target_pct=target_pct,
+        actual_pct=actual_pct,
+        delta_pct=actual_pct - target_pct,
+    )
+
+    history = [
+        ProjectionHistoryPoint(taken_at=point.taken_at, value=point.net_worth)
+        for point in dashboard.trend[-PROJECTION_HISTORY_WINDOW:]
+    ]
+
+    try:
+        generated = projection_generator.generate(dashboard, drift_flag, body.suggestion, body.horizon_years)
+    except Exception as exc:
+        # Only the failure's type and fixed category are logged — never
+        # its message, the prompt, the response, or any credentials.
+        logger.warning(
+            "Projection generation failed for POST /insights/project (%s, category=%s)",
+            type(exc).__name__,
+            exc.category if isinstance(exc, ProjectionFailed) else "unanticipated",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=PROJECTION_UNAVAILABLE_DETAIL,
+        ) from exc
+
+    return ProjectionOut(
+        history=history,
+        unchanged_path=generated.unchanged_path,
+        suggested_path=generated.suggested_path,
+        reasoning=generated.reasoning,
+        assumed_returns=generated.assumed_returns,
+        disclaimer=PROJECTION_DISCLAIMER,
+    )

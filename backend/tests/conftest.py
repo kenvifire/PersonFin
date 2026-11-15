@@ -26,9 +26,11 @@ from app.db import Base, get_db  # noqa: E402
 from app.main import app  # noqa: E402
 from app.schemas.extraction import ExtractionResult  # noqa: E402
 from app.schemas.insights import InsightsNarrative  # noqa: E402
+from app.schemas.projection import ProjectionNarrative, ProjectionPathPoint  # noqa: E402
 from app.services import image_storage  # noqa: E402
 from app.services.fx import FXRateUnavailable, get_fx_provider  # noqa: E402
 from app.services.insights import InsightGenerationFailed, get_insight_generator  # noqa: E402
+from app.services.projections import ProjectionFailed, get_projection_generator  # noqa: E402
 from app.services.vision import ExtractionFailed, get_vision_extractor  # noqa: E402
 
 
@@ -99,6 +101,20 @@ class FakeInsightGenerator:
         raise InsightGenerationFailed(self.error)
 
 
+class FakeProjectionGenerator:
+    """A `ProjectionGenerator` that returns a fixed result or raises
+    `ProjectionFailed`, so tests never hit the real OpenAI API."""
+
+    def __init__(self, result: ProjectionNarrative | None = None, error: str | None = None):
+        self.result = result
+        self.error = error
+
+    def generate(self, dashboard, drift_flag, suggestion, horizon_years):
+        if self.result is not None:
+            return self.result
+        raise ProjectionFailed(self.error)
+
+
 # A single in-memory SQLite engine, shared via StaticPool so every connection
 # checked out during a test sees the same database.
 test_engine = create_engine(
@@ -149,6 +165,14 @@ def client(db_session, upload_base_dir):
     app.dependency_overrides[get_vision_extractor] = lambda: FakeVisionExtractor(result=ExtractionResult())
     app.dependency_overrides[get_insight_generator] = lambda: FakeInsightGenerator(
         result=InsightsNarrative(summary="Stub insight narrative.", action_items=[])
+    )
+    app.dependency_overrides[get_projection_generator] = lambda: FakeProjectionGenerator(
+        result=ProjectionNarrative(
+            unchanged_path=[ProjectionPathPoint(year=0, value=1000.0)],
+            suggested_path=[ProjectionPathPoint(year=0, value=1000.0)],
+            reasoning="Stub projection reasoning.",
+            assumed_returns={"crypto": 8.0},
+        )
     )
     try:
         with TestClient(app) as test_client:

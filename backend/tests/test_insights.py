@@ -7,6 +7,7 @@ import httpx
 from app.main import app
 from app.schemas.insights import ActionItem, InsightsNarrative
 from app.services import insights
+from app.services.projections import ProjectionFailed, get_projection_generator
 
 _NO_OVERRIDE = object()
 
@@ -294,3 +295,70 @@ def test_insights_degrades_when_no_openai_api_key_is_configured(client, auth_hea
     body = response.json()
     assert body["narrative_unavailable"] is True
     assert body["dashboard"]["net_worth"] == 1000.0
+
+
+# --- POST /insights/project ---------------------------------------------------
+
+
+def test_project_rejects_an_out_of_range_horizon(client, auth_header_for):
+    headers = auth_header_for("horizon@example.com")
+    _add_cash(client, headers)
+    response = client.post(
+        "/insights/project",
+        json={"asset_class": "cash", "suggestion": "x", "horizon_years": 3, "currency": "USD"},
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+
+def test_project_rejects_when_net_worth_is_zero(client, auth_header_for):
+    headers = auth_header_for("zeroworth@example.com")
+    response = client.post(
+        "/insights/project",
+        json={"asset_class": "cash", "suggestion": "x", "horizon_years": 1, "currency": "USD"},
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+
+def test_project_works_for_an_asset_class_with_no_current_drift_flag(client, auth_header_for):
+    """crypto is a valid asset class but, with only cash held, there's no
+    DriftFlag for it today — the endpoint must still project using its
+    real (0%) actual and its real target, not 404 or 500."""
+    headers = auth_header_for("nodrift@example.com")
+    _add_cash(client, headers, value=1000.0)
+
+    response = client.post(
+        "/insights/project",
+        json={"asset_class": "crypto", "suggestion": "Start a crypto position.", "horizon_years": 1, "currency": "USD"},
+        headers=headers,
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["disclaimer"]
+    assert body["history"]
+    assert body["unchanged_path"]
+    assert body["suggested_path"]
+
+
+class _FailingProjectionGenerator:
+    """A `ProjectionGenerator` whose `generate` always raises
+    `ProjectionFailed`, for asserting the endpoint's 503 path."""
+
+    def generate(self, dashboard, drift_flag, suggestion, horizon_years):
+        raise ProjectionFailed("boom")
+
+
+def test_project_returns_503_when_generation_fails(client, auth_header_for):
+    headers = auth_header_for("projfail@example.com")
+    _add_cash(client, headers)
+
+    app.dependency_overrides[get_projection_generator] = lambda: _FailingProjectionGenerator()
+    response = client.post(
+        "/insights/project",
+        json={"asset_class": "cash", "suggestion": "x", "horizon_years": 1, "currency": "USD"},
+        headers=headers,
+    )
+
+    assert response.status_code == 503
