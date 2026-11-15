@@ -199,9 +199,8 @@ class _MyAppState extends State<MyApp> {
       ],
       child: MaterialApp.router(
         title: 'PersonFin',
-        themeMode: ThemeMode.system,
-        theme: buildAppTheme(Brightness.light),
-        darkTheme: buildAppTheme(Brightness.dark),
+        themeMode: ThemeMode.dark,
+        theme: buildAppTheme(),
         routerConfig: _router,
       ),
     );
