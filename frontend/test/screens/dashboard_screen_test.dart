@@ -326,5 +326,46 @@ void main() {
       expect(documentPickerService.callCount, 1);
       expect(currentLocation(subject.router), '/dashboard');
     });
+
+    testWidgets('shows the group-by segmented control and redraws the chart on change',
+        (tester) async {
+      final dashboardApi = FakeDashboardApi();
+      final targetsApi = FakeTargetsApi(fixedDrift: []);
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: targetsApi);
+      await provider.load();
+
+      await tester.pumpWidget(buildSubject(provider).widget);
+
+      expect(find.text('Total'), findsOneWidget);
+      expect(find.text('By Account'), findsOneWidget);
+      expect(find.text('By Asset Class'), findsOneWidget);
+      expect(find.text('By Currency'), findsOneWidget);
+
+      await tester.tap(find.text('By Asset Class'));
+      await tester.pumpAndSettle();
+
+      expect(dashboardApi.lastRequestedGroupBy, 'asset_class');
+    });
+
+    testWidgets('account filter chips are shown only in By Account mode', (tester) async {
+      final dashboardData = DashboardData(
+        netWorth: 1000.0, currency: 'CAD', byAssetClass: {}, byCountry: {},
+        accounts: [AccountSummary(accountId: 1, name: 'Checking', asOf: null, value: 1000.0)],
+        trend: [],
+      );
+      final dashboardApi = FakeDashboardApi(fixedData: dashboardData);
+      final targetsApi = FakeTargetsApi(fixedDrift: []);
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: targetsApi);
+      await provider.load();
+
+      await tester.pumpWidget(buildSubject(provider).widget);
+      expect(find.text('All accounts'), findsNothing);
+
+      await tester.tap(find.text('By Account'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('All accounts'), findsOneWidget);
+      expect(find.text('Checking'), findsWidgets);
+    });
   });
 }

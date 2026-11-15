@@ -9,14 +9,22 @@ import '../services/image_picker_service.dart';
 import '../widgets/account_breakdown_list.dart';
 import '../widgets/currency_switcher.dart';
 import '../widgets/drift_alert_banner.dart';
+import '../widgets/grouped_trend_chart.dart';
 import '../widgets/net_worth_hero.dart';
 import '../widgets/sign_out_button.dart';
-import '../widgets/trend_sparkline.dart';
 
 /// The app's landing screen: a hero net-worth figure, a trend sparkline, a
 /// drift alert when allocations are off target, and a per-account
 /// breakdown — all in the currently selected display currency.
 class DashboardScreen extends StatelessWidget {
+  /// Display label for each of [groupByOptions], in the same order.
+  static const Map<String, String> _groupByLabels = {
+    'none': 'Total',
+    'account': 'By Account',
+    'asset_class': 'By Asset Class',
+    'currency': 'By Currency',
+  };
+
   final ImagePickerService imagePickerService;
   final DocumentPickerService documentPickerService;
 
@@ -138,13 +146,63 @@ class DashboardScreen extends StatelessWidget {
       children: [
         Center(child: NetWorthHero(netWorth: data.netWorth, currency: provider.currency)),
         const SizedBox(height: 16),
-        TrendSparkline(trend: data.trend),
+        _buildGroupBySelector(provider),
+        const SizedBox(height: 12),
+        GroupedTrendChart(series: provider.groupedTrend?.series ?? []),
+        // Account filtering is only meaningful once the trend is already
+        // split by account — in the other three modes there's nothing for
+        // the chips to filter, so they're omitted entirely (v1 limitation).
+        if (provider.groupBy == 'account') ...[
+          const SizedBox(height: 12),
+          _buildAccountFilterChips(provider, data),
+        ],
         if (provider.drift.isNotEmpty) ...[
           const SizedBox(height: 16),
           DriftAlertBanner(drift: provider.drift, onTap: () => context.go('/insights')),
         ],
         const SizedBox(height: 16),
         AccountBreakdownList(data: data),
+      ],
+    );
+  }
+
+  /// A segmented pill control for [groupByOptions], driving
+  /// `provider.setGroupBy` on selection.
+  Widget _buildGroupBySelector(DashboardProvider provider) {
+    return SegmentedButton<String>(
+      segments: [
+        for (final option in groupByOptions)
+          ButtonSegment(value: option, label: Text(_groupByLabels[option] ?? option)),
+      ],
+      selected: {provider.groupBy},
+      showSelectedIcon: false,
+      onSelectionChanged: (selection) => provider.setGroupBy(selection.first),
+    );
+  }
+
+  /// `'All accounts'` plus one toggle chip per account, shown only while
+  /// `provider.groupBy == 'account'`. Tapping `'All accounts'` clears any
+  /// active per-account filter; tapping an account chip toggles it.
+  Widget _buildAccountFilterChips(DashboardProvider provider, DashboardData data) {
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        FilterChip(
+          label: const Text('All accounts'),
+          selected: provider.selectedAccountIds.isEmpty,
+          onSelected: (_) {
+            for (final accountId in [...provider.selectedAccountIds]) {
+              provider.toggleAccountFilter(accountId);
+            }
+          },
+        ),
+        for (final account in data.accounts)
+          FilterChip(
+            label: Text(account.name),
+            selected: provider.selectedAccountIds.contains(account.accountId),
+            onSelected: (_) => provider.toggleAccountFilter(account.accountId),
+          ),
       ],
     );
   }
