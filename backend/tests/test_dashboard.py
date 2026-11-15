@@ -123,3 +123,66 @@ def test_dashboard_returns_503_when_fx_is_unavailable(client, auth_header_for, u
 
     assert response.status_code == 503
     assert response.json() == {"detail": "Exchange rate temporarily unavailable, try again shortly"}
+
+
+def test_trend_group_by_none_matches_dashboard_trend_exactly(client, auth_header_for):
+    headers = auth_header_for("groupnone@example.com")
+    bank = _create_account(client, headers, "Bank")
+    broker = _create_account(client, headers, "Broker")
+    _post_snapshot(client, headers, bank, _cash_snapshot("2026-10-01", 1000.0))
+    _post_snapshot(client, headers, broker, _cash_snapshot("2026-10-15", 500.0))
+
+    dashboard = client.get("/dashboard?currency=USD", headers=headers).json()
+    trend = client.get("/dashboard/trend?currency=USD&group_by=none", headers=headers).json()
+
+    assert trend["series"] == [
+        {
+            "key": "Total",
+            "points": [
+                {"taken_at": point["taken_at"], "value": point["net_worth"]}
+                for point in dashboard["trend"]
+            ],
+        }
+    ]
+
+
+def test_trend_group_by_asset_class_sums_each_classes_holdings_across_accounts(client, auth_header_for):
+    headers = auth_header_for("groupasset@example.com")
+    bank = _create_account(client, headers, "Bank")
+    broker = _create_account(client, headers, "Broker")
+    _post_snapshot(client, headers, bank, {
+        "taken_at": "2026-10-01",
+        "holdings": [{"label": "Cash", "asset_class": "cash", "quantity": None, "value": 500.0, "currency": "USD", "country": "CA"}],
+    })
+    _post_snapshot(client, headers, broker, {
+        "taken_at": "2026-10-01",
+        "holdings": [{"label": "VFV", "asset_class": "equity", "quantity": 1, "value": 300.0, "currency": "USD", "country": "CA"}],
+    })
+
+    body = client.get("/dashboard/trend?currency=USD&group_by=asset_class", headers=headers).json()
+    series_by_key = {s["key"]: s["points"] for s in body["series"]}
+
+    assert series_by_key["cash"] == [{"taken_at": "2026-10-01", "value": 500.0}]
+    assert series_by_key["equity"] == [{"taken_at": "2026-10-01", "value": 300.0}]
+
+
+def test_trend_group_by_account_gives_one_series_per_account(client, auth_header_for):
+    headers = auth_header_for("groupaccount@example.com")
+    bank = _create_account(client, headers, "Bank")
+    _post_snapshot(client, headers, bank, _cash_snapshot("2026-10-01", 200.0))
+
+    body = client.get("/dashboard/trend?currency=USD&group_by=account", headers=headers).json()
+
+    assert body["series"] == [{"key": "Bank", "points": [{"taken_at": "2026-10-01", "value": 200.0}]}]
+
+
+def test_trend_rejects_unsupported_group_by(client, auth_header_for):
+    headers = auth_header_for("badgroup@example.com")
+    response = client.get("/dashboard/trend?currency=USD&group_by=country", headers=headers)
+    assert response.status_code == 422
+
+
+def test_trend_rejects_unsupported_currency(client, auth_header_for):
+    headers = auth_header_for("badcurrency@example.com")
+    response = client.get("/dashboard/trend?currency=XYZ&group_by=none", headers=headers)
+    assert response.status_code == 422

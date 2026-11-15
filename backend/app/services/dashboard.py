@@ -28,7 +28,14 @@ from datetime import date as Date
 from sqlalchemy.orm import Session, joinedload
 
 from app.models import Account, Snapshot
-from app.schemas.dashboard import AccountSummary, DashboardOut, TrendPoint
+from app.schemas.dashboard import (
+    AccountSummary,
+    DashboardOut,
+    GroupedTrendOut,
+    TrendPoint,
+    TrendSeries,
+    TrendSeriesPoint,
+)
 from app.services import fx
 from app.services.fx import FXRateProvider
 
@@ -51,31 +58,64 @@ def _snapshot_total_usd(snapshot: Snapshot) -> float:
     return sum(h.value_usd for h in snapshot.holdings)
 
 
-def _build_trend_usd(accounts: list[Account]) -> list[tuple[Date, float]]:
-    """Per-date net worth in USD, carrying each account's latest value
-    forward (see module docstring)."""
-    # For each account, the total of its latest snapshot *on* each date
-    # it has snapshots for. Iterating in ascending order means the last
-    # write per date wins, i.e. the latest snapshot on that date.
-    per_account_by_date: list[dict[Date, float]] = []
+def _snapshot_breakdown_usd(snapshot: Snapshot, group_by: str, account_name: str) -> dict[str, float]:
+    """This account's contribution, broken down by `group_by`, for one
+    snapshot. `"none"`/`"account"` never split within an account (one
+    key each); `"asset_class"`/`"currency"` split by that holding field."""
+    if group_by == "none":
+        return {"Total": _snapshot_total_usd(snapshot)}
+    if group_by == "account":
+        return {account_name: _snapshot_total_usd(snapshot)}
+    if group_by == "asset_class":
+        breakdown: dict[str, float] = defaultdict(float)
+        for holding in snapshot.holdings:
+            breakdown[holding.asset_class] += holding.value_usd
+        return dict(breakdown)
+    if group_by == "currency":
+        breakdown = defaultdict(float)
+        for holding in snapshot.holdings:
+            breakdown[holding.currency] += holding.value_usd
+        return dict(breakdown)
+    raise ValueError(f"Unsupported group_by: {group_by}")
+
+
+def _build_grouped_trend_usd(accounts: list[Account], group_by: str) -> list[tuple[Date, dict[str, float]]]:
+    """Same carry-forward sweep as the old `_build_trend_usd`, generalized
+    to carry forward each account's latest *breakdown* dict (not just its
+    total) and sum those dicts per date, per key."""
+    # For each account, its breakdown dict *on* each date it has
+    # snapshots for. Iterating in ascending order means the last write
+    # per date wins, i.e. the latest snapshot on that date.
+    per_account_by_date: list[dict[Date, dict[str, float]]] = []
     all_dates: set[Date] = set()
     for account in accounts:
-        by_date: dict[Date, float] = {}
+        by_date: dict[Date, dict[str, float]] = {}
         for snapshot in sorted(account.snapshots, key=_snapshot_order_key):
-            by_date[snapshot.taken_at] = _snapshot_total_usd(snapshot)
+            by_date[snapshot.taken_at] = _snapshot_breakdown_usd(snapshot, group_by, account.name)
         per_account_by_date.append(by_date)
         all_dates.update(by_date)
 
-    # Sweep dates in order; each account's "current" value is its value
-    # on the most recent date <= the sweep date (0 before its first).
-    current = [0.0] * len(per_account_by_date)
-    trend: list[tuple[Date, float]] = []
+    # Sweep dates in order; each account's "current" breakdown is its
+    # breakdown on the most recent date <= the sweep date ({} before
+    # its first).
+    current: list[dict[str, float]] = [{} for _ in per_account_by_date]
+    trend: list[tuple[Date, dict[str, float]]] = []
     for day in sorted(all_dates):
         for index, by_date in enumerate(per_account_by_date):
             if day in by_date:
                 current[index] = by_date[day]
-        trend.append((day, sum(current)))
+        combined: dict[str, float] = defaultdict(float)
+        for breakdown in current:
+            for key, value in breakdown.items():
+                combined[key] += value
+        trend.append((day, dict(combined)))
     return trend
+
+
+def _build_trend_usd(accounts: list[Account]) -> list[tuple[Date, float]]:
+    """Per-date net worth in USD, carrying each account's latest value
+    forward (see module docstring)."""
+    return [(day, groups.get("Total", 0.0)) for day, groups in _build_grouped_trend_usd(accounts, "none")]
 
 
 def build_dashboard(
@@ -143,3 +183,36 @@ def build_dashboard(
         accounts=account_summaries,
         trend=trend,
     )
+
+
+def build_grouped_trend(
+    db: Session,
+    user_id: int,
+    display_currency: str,
+    group_by: str,
+    fx_provider: FXRateProvider,
+) -> GroupedTrendOut:
+    accounts = (
+        db.query(Account)
+        .options(joinedload(Account.snapshots).joinedload(Snapshot.holdings))
+        .filter(Account.user_id == user_id)
+        .all()
+    )
+
+    usd_to_display = fx.convert(1.0, USD, display_currency, fx_provider)
+
+    def to_display(amount_usd: float) -> float:
+        return amount_usd * usd_to_display
+
+    grouped_trend = _build_grouped_trend_usd(accounts, group_by)
+
+    points_by_key: dict[str, list[TrendSeriesPoint]] = {}
+    for taken_at, groups in grouped_trend:
+        for key, total_usd in groups.items():
+            points_by_key.setdefault(key, []).append(
+                TrendSeriesPoint(taken_at=taken_at, value=to_display(total_usd))
+            )
+
+    series = [TrendSeries(key=key, points=points) for key, points in points_by_key.items()]
+
+    return GroupedTrendOut(series=series)

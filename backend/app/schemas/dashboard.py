@@ -24,3 +24,17 @@ class DashboardOut(BaseModel):
     by_country: dict[str, float]
     accounts: list[AccountSummary]
     trend: list[TrendPoint]
+
+
+class TrendSeriesPoint(BaseModel):
+    taken_at: date
+    value: float
+
+
+class TrendSeries(BaseModel):
+    key: str
+    points: list[TrendSeriesPoint]
+
+
+class GroupedTrendOut(BaseModel):
+    series: list[TrendSeries]
