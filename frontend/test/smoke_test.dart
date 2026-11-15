@@ -38,6 +38,10 @@ class FakeDashboardApi implements DashboardApiBase {
   @override
   Future<DashboardData> getDashboard(String currency) =>
       throw UnimplementedError();
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) =>
+      throw UnimplementedError();
 }
 
 class FakeTargetsApi implements TargetsApiBase {

@@ -84,5 +84,43 @@ void main() {
                 'Exchange rate temporarily unavailable, try again shortly')),
       );
     });
+
+    test('getTrend parses a grouped-trend response', () async {
+      http.Request? capturedRequest;
+      final mockClient = MockClient((request) async {
+        capturedRequest = request;
+        return http.Response(
+          jsonEncode({
+            'series': [
+              {
+                'key': 'equity',
+                'points': [
+                  {'taken_at': '2026-10-01', 'value': 500.0},
+                ],
+              },
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final apiClient = ApiClient(
+        baseUrl: 'https://api.example.com',
+        httpClient: mockClient,
+        getToken: () => null,
+        onUnauthorized: () {},
+      );
+      final dashboardApi = DashboardApi(apiClient);
+
+      final data = await dashboardApi.getTrend('CAD', 'asset_class');
+
+      expect(capturedRequest!.url.path, '/dashboard/trend');
+      expect(capturedRequest!.url.queryParameters['currency'], 'CAD');
+      expect(capturedRequest!.url.queryParameters['group_by'], 'asset_class');
+      expect(data.series, hasLength(1));
+      expect(data.series.first.key, 'equity');
+      expect(data.series.first.points.first.takenAt, DateTime(2026, 10, 1));
+      expect(data.series.first.points.first.value, 500.0);
+    });
   });
 }

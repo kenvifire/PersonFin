@@ -65,10 +65,14 @@ List<DriftFlag> driftFor(String currency) => [
 class FakeDashboardApi implements DashboardApiBase {
   final DashboardData? fixedData;
   final Object? error;
+  final GroupedTrend? fixedTrend;
+  final Object? trendError;
   String? lastRequestedCurrency;
+  String? lastRequestedGroupBy;
   int callCount = 0;
+  int trendCallCount = 0;
 
-  FakeDashboardApi({this.fixedData, this.error});
+  FakeDashboardApi({this.fixedData, this.error, this.fixedTrend, this.trendError});
 
   @override
   Future<DashboardData> getDashboard(String currency) async {
@@ -78,6 +82,22 @@ class FakeDashboardApi implements DashboardApiBase {
       throw error!;
     }
     return fixedData ?? dashboardFor(currency);
+  }
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async {
+    lastRequestedCurrency = currency;
+    lastRequestedGroupBy = groupBy;
+    trendCallCount++;
+    if (trendError != null) {
+      throw trendError!;
+    }
+    return fixedTrend ??
+        GroupedTrend(series: [
+          TrendSeries(key: 'equity', points: [
+            TrendSeriesPoint(takenAt: DateTime(2026, 10, 1), value: 500.0),
+          ]),
+        ]);
   }
 }
 
@@ -271,5 +291,10 @@ class GatedDashboardApi implements DashboardApiBase {
   Future<DashboardData> getDashboard(String currency) async {
     await gate.future;
     return dashboardFor(currency);
+  }
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async {
+    throw UnimplementedError('GatedDashboardApi.getTrend is not used by these tests');
   }
 }

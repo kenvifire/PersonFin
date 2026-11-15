@@ -3,6 +3,9 @@
 /// fixed at build time and never re-fetched.
 const List<String> supportedCurrencies = ['CAD', 'USD', 'CNY', 'HKD', 'SGD'];
 
+/// Grouping modes the backend accepts for `GET /dashboard/trend`'s `group_by`.
+const List<String> groupByOptions = ['none', 'account', 'asset_class', 'currency'];
+
 /// One account's contribution to the dashboard, as returned by
 /// `GET /dashboard`.
 class AccountSummary {
@@ -70,6 +73,47 @@ class DashboardData {
             .toList(),
         trend: (json['trend'] as List)
             .map((entry) => TrendPoint.fromJson(entry as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+/// One point in a single grouped-trend series.
+class TrendSeriesPoint {
+  final DateTime takenAt;
+  final double value;
+
+  TrendSeriesPoint({required this.takenAt, required this.value});
+
+  factory TrendSeriesPoint.fromJson(Map<String, dynamic> json) => TrendSeriesPoint(
+        takenAt: DateTime.parse(json['taken_at'] as String),
+        value: (json['value'] as num).toDouble(),
+      );
+}
+
+/// One named series (e.g. an account or asset class) in a grouped trend.
+class TrendSeries {
+  final String key;
+  final List<TrendSeriesPoint> points;
+
+  TrendSeries({required this.key, required this.points});
+
+  factory TrendSeries.fromJson(Map<String, dynamic> json) => TrendSeries(
+        key: json['key'] as String,
+        points: (json['points'] as List)
+            .map((entry) => TrendSeriesPoint.fromJson(entry as Map<String, dynamic>))
+            .toList(),
+      );
+}
+
+/// The full `GET /dashboard/trend` response: one series per group key.
+class GroupedTrend {
+  final List<TrendSeries> series;
+
+  GroupedTrend({required this.series});
+
+  factory GroupedTrend.fromJson(Map<String, dynamic> json) => GroupedTrend(
+        series: (json['series'] as List)
+            .map((entry) => TrendSeries.fromJson(entry as Map<String, dynamic>))
             .toList(),
       );
 }
