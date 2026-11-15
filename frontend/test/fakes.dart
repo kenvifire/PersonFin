@@ -168,7 +168,7 @@ class FakeInsightsApi implements InsightsApiBase {
   String? lastRequestedCurrency;
   int callCount = 0;
 
-  FakeInsightsApi({this.fixedData, this.error});
+  FakeInsightsApi({this.fixedData, this.error, this.fixedProjection, this.projectError});
 
   @override
   Future<InsightsData> getInsights(String currency) async {
@@ -329,5 +329,46 @@ class GatedDashboardApi implements DashboardApiBase {
   @override
   Future<GroupedTrend> getTrend(String currency, String groupBy) async {
     throw UnimplementedError('GatedDashboardApi.getTrend is not used by these tests');
+  }
+}
+
+/// [InsightsApiBase] whose `project` waits on [gate] before returning, so a
+/// test can interleave another call (e.g. switching the projection horizon)
+/// while a projection fetch is in flight. Only the *first* call gates: it
+/// awaits [gate] before returning, so it can be held open indefinitely.
+/// Every later call returns immediately, since the race this fake exists
+/// to simulate is exactly "a second request is made - and resolves -
+/// before the first one does"; if every call gated on the same [gate], a
+/// test that awaits that second call before completing [gate] would
+/// deadlock.
+class GatedInsightsApi implements InsightsApiBase {
+  final gate = Completer<void>();
+  int _projectCallCount = 0;
+
+  @override
+  Future<InsightsData> getInsights(String currency) async => insightsFor(currency);
+
+  @override
+  Future<ProjectionResult> project({
+    required String assetClass,
+    required String suggestion,
+    required int horizonYears,
+    required String currency,
+  }) async {
+    _projectCallCount++;
+    if (_projectCallCount == 1) {
+      await gate.future;
+    }
+    // reasoning encodes horizonYears so a test can tell which call's
+    // result ended up written to the provider, not just that *a* result
+    // was written.
+    return ProjectionResult(
+      history: [],
+      unchangedPath: [],
+      suggestedPath: [],
+      reasoning: 'horizon-$horizonYears',
+      assumedReturns: {},
+      disclaimer: 'x',
+    );
   }
 }
