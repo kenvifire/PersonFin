@@ -1,0 +1,278 @@
+"""OpenAI-based generation of a forward-looking "if you follow this
+suggestion" projection from a user's dashboard and allocation drift.
+
+Mirrors `services.insights` exactly: one exception type for every failure
+mode (`ProjectionFailed`), a `ProjectionGenerator` protocol, a real
+HTTP-based implementation (`OpenAIProjectionGenerator`) that wraps every
+possible failure into that one exception, and a `get_projection_generator()`
+FastAPI dependency that yields the generator and closes its
+`httpx.Client` in `finally`.
+
+The whole OpenAI call runs under a wall-clock deadline
+(`OPENAI_HTTP_TIMEOUT_SECONDS`), not just httpx's per-read timeout —
+a server trickling a byte at a time resets a per-read timeout forever.
+"""
+
+import json
+import time
+from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeoutError
+from typing import Protocol
+
+import httpx
+from pydantic import ValidationError
+
+from app.config import get_settings
+from app.schemas.dashboard import DashboardOut
+from app.schemas.projection import ProjectionNarrative
+from app.schemas.target import DriftFlag
+
+OPENAI_API_URL = "https://api.openai.com/v1/chat/completions"
+OPENAI_MODEL = "gpt-4o-mini"
+# Used both as httpx's per-operation timeout and as the wall-clock
+# deadline for the whole OpenAI call (see `OpenAIProjectionGenerator`).
+OPENAI_HTTP_TIMEOUT_SECONDS = 15.0
+
+# Decimal places every number in the prompt is rounded to.
+PROMPT_DECIMAL_PLACES = 2
+
+PROJECTIONS_PROMPT_INSTRUCTIONS = (
+    "You are a personal finance assistant projecting a user's portfolio "
+    "forward in time. Respond with a single JSON object and nothing "
+    "else, matching this shape exactly:\n"
+    "{"
+    '"unchanged_path": [{"year": int, "value": number}], '
+    '"suggested_path": [{"year": int, "value": number}], '
+    '"reasoning": string, '
+    '"assumed_returns": {"<asset class>": number}'
+    "}\n"
+    "State the annual return percentage you assume for each asset class "
+    "present in the portfolio, and use those same assumptions "
+    "consistently across both paths. Project the current allocation "
+    "forward unchanged as `unchanged_path`, and separately project the "
+    "portfolio with the suggested change applied as `suggested_path`. "
+    "Both paths must start from the portfolio's current net worth at "
+    "year 0 and include exactly one point per year from year 0 through "
+    "the given horizon, inclusive. These are illustrative estimates "
+    "based on the stated assumptions, not financial advice."
+)
+
+
+class ProjectionFailed(Exception):
+    """The single exception type for every projection-generation failure
+    (bad status, timeout, non-JSON body, a response that doesn't parse
+    into `ProjectionNarrative`, missing configuration) — mirroring
+    `insights.InsightGenerationFailed`'s role exactly.
+
+    `category` is a short fixed label (e.g. "timeout", "http_status",
+    "transport", "invalid_json", "missing_fields", "schema_mismatch",
+    "missing_api_key", "unexpected") that is safe to log: unlike the
+    message, it never carries response content or user data.
+    """
+
+    def __init__(self, message: str = "", category: str = "unknown"):
+        super().__init__(message)
+        self.category = category
+
+
+class ProjectionGenerator(Protocol):
+    def generate(
+        self,
+        dashboard: DashboardOut,
+        drift_flag: DriftFlag,
+        suggestion: str,
+        horizon_years: int,
+    ) -> ProjectionNarrative: ...
+
+
+def _round(value: float) -> float:
+    return round(value, PROMPT_DECIMAL_PLACES)
+
+
+def _fmt(value: float) -> str:
+    return f"{value:.{PROMPT_DECIMAL_PLACES}f}"
+
+
+def _build_prompt(
+    dashboard: DashboardOut,
+    drift_flag: DriftFlag,
+    suggestion: str,
+    horizon_years: int,
+) -> str:
+    return (
+        f"{PROJECTIONS_PROMPT_INSTRUCTIONS}\n\n"
+        f"Net worth: {_fmt(dashboard.net_worth)} {dashboard.currency}\n"
+        f"Target asset class: {drift_flag.asset_class} "
+        f"(target {_fmt(drift_flag.target_pct)}%, actual {_fmt(drift_flag.actual_pct)}%)\n"
+        f"Suggestion: {suggestion}\n"
+        f"Horizon (years): {horizon_years}"
+    )
+
+
+class OpenAIProjectionGenerator:
+    """Calls OpenAI's chat-completions API with a prompt built from the
+    dashboard, drift flag, and suggestion, and parses its JSON response
+    into a `ProjectionNarrative`.
+
+    The HTTP call runs in a worker thread and the caller waits at most
+    `deadline_seconds` of wall-clock time for it, regardless of how the
+    server paces its bytes. The worker also checks the same deadline
+    between body chunks, so an abandoned call stops reading on its own
+    shortly afterwards instead of trickling on in the background.
+    """
+
+    def __init__(
+        self,
+        api_key: str,
+        client: httpx.Client,
+        deadline_seconds: float = OPENAI_HTTP_TIMEOUT_SECONDS,
+    ):
+        self._api_key = api_key
+        self._client = client
+        self._deadline_seconds = deadline_seconds
+
+    def generate(
+        self,
+        dashboard: DashboardOut,
+        drift_flag: DriftFlag,
+        suggestion: str,
+        horizon_years: int,
+    ) -> ProjectionNarrative:
+        try:
+            return self._generate(dashboard, drift_flag, suggestion, horizon_years)
+        except ProjectionFailed:
+            raise
+        except Exception as exc:
+            # Structural backstop: whatever else goes wrong (e.g. a
+            # `RecursionError` somewhere unanticipated) is still reported
+            # as the one documented failure type.
+            raise ProjectionFailed(
+                f"Unexpected error generating projection: {type(exc).__name__}",
+                category="unexpected",
+            ) from exc
+
+    def _generate(
+        self,
+        dashboard: DashboardOut,
+        drift_flag: DriftFlag,
+        suggestion: str,
+        horizon_years: int,
+    ) -> ProjectionNarrative:
+        payload = {
+            "model": OPENAI_MODEL,
+            "messages": [
+                {"role": "user", "content": _build_prompt(dashboard, drift_flag, suggestion, horizon_years)}
+            ],
+            "response_format": {"type": "json_object"},
+        }
+
+        raw_body = self._post_with_deadline(payload)
+
+        try:
+            body = json.loads(raw_body)
+        except (ValueError, RecursionError) as exc:  # non-JSON / pathologically nested body
+            raise ProjectionFailed(
+                f"OpenAI returned a non-JSON body: {type(exc).__name__}", category="invalid_json"
+            ) from exc
+
+        try:
+            content = body["choices"][0]["message"]["content"]
+        except (KeyError, IndexError, TypeError) as exc:
+            raise ProjectionFailed(
+                f"OpenAI response was missing expected fields: {exc}", category="missing_fields"
+            ) from exc
+
+        try:
+            parsed = json.loads(content)
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ProjectionFailed(
+                f"OpenAI message content was not JSON: {type(exc).__name__}", category="invalid_json"
+            ) from exc
+
+        try:
+            return ProjectionNarrative.model_validate(parsed)
+        except ValidationError as exc:
+            raise ProjectionFailed(
+                f"OpenAI response didn't match the expected shape: {exc}", category="schema_mismatch"
+            ) from exc
+
+    def _post_with_deadline(self, payload: dict) -> bytes:
+        deadline = time.monotonic() + self._deadline_seconds
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="openai-projections")
+        try:
+            future = executor.submit(self._post, payload, deadline)
+            return future.result(timeout=self._deadline_seconds)
+        except FutureTimeoutError as exc:
+            raise ProjectionFailed(
+                f"OpenAI did not respond within {self._deadline_seconds}s", category="timeout"
+            ) from exc
+        except httpx.TimeoutException as exc:
+            raise ProjectionFailed(f"OpenAI request timed out: {exc}", category="timeout") from exc
+        except httpx.HTTPError as exc:  # connect errors, protocol errors, etc.
+            raise ProjectionFailed(f"OpenAI request failed: {exc}", category="transport") from exc
+        finally:
+            # Never wait on the worker: if it's still running, it stops
+            # itself at the deadline (see `_post`).
+            executor.shutdown(wait=False, cancel_futures=True)
+
+    def _post(self, payload: dict, deadline: float) -> bytes:
+        """Runs in the worker thread. Streams the response body, giving up
+        as soon as the wall-clock `deadline` has passed."""
+        with self._client.stream(
+            "POST",
+            OPENAI_API_URL,
+            headers={"Authorization": f"Bearer {self._api_key}"},
+            json=payload,
+        ) as response:
+            if response.status_code != 200:
+                raise ProjectionFailed(
+                    f"OpenAI returned status {response.status_code}", category="http_status"
+                )
+            chunks: list[bytes] = []
+            for chunk in response.iter_bytes():
+                if time.monotonic() >= deadline:
+                    raise ProjectionFailed("OpenAI response exceeded its deadline", category="timeout")
+                chunks.append(chunk)
+            return b"".join(chunks)
+
+
+class UnconfiguredProjectionGenerator:
+    """Used when no `openai_api_key` is configured: every call fails
+    immediately with `ProjectionFailed`, without any network I/O, so the
+    projection feature degrades gracefully instead of the app failing to
+    boot."""
+
+    def generate(
+        self,
+        dashboard: DashboardOut,
+        drift_flag: DriftFlag,
+        suggestion: str,
+        horizon_years: int,
+    ) -> ProjectionNarrative:
+        raise ProjectionFailed("OpenAI API key is not configured", category="missing_api_key")
+
+
+def get_projection_generator() -> Generator[ProjectionGenerator, None, None]:
+    """FastAPI dependency used by routers that need a `ProjectionGenerator`.
+
+    Builds an `OpenAIProjectionGenerator` from `get_settings()` plus a
+    fresh `httpx.Client`, and closes the client once the request is
+    done so connections are never leaked. Tests override this with a
+    fake generator so they never hit the network (see `conftest.py`).
+
+    With no API key configured, yields an `UnconfiguredProjectionGenerator`
+    instead (no client is ever built). It deliberately doesn't raise
+    here: an exception during dependency resolution would happen before
+    the route's own error handling and surface as a 500.
+    """
+    settings = get_settings()
+    if not settings.openai_api_key:
+        yield UnconfiguredProjectionGenerator()
+        return
+
+    client = httpx.Client(timeout=OPENAI_HTTP_TIMEOUT_SECONDS)
+    try:
+        yield OpenAIProjectionGenerator(api_key=settings.openai_api_key, client=client)
+    finally:
+        client.close()
