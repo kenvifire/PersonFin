@@ -95,8 +95,10 @@ class BackendDashboardApi implements DashboardApiBase {
   }
 
   @override
-  Future<GroupedTrend> getTrend(String currency, String groupBy) =>
-      throw UnimplementedError();
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async {
+    await backend.respond();
+    return GroupedTrend(series: []);
+  }
 }
 
 class BackendTargetsApi implements TargetsApiBase {

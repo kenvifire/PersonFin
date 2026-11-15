@@ -134,5 +134,38 @@ void main() {
       expect(targetsApi.callCount, 0);
       expect(provider.state, LoadState.loading);
     });
+
+    test('load() also fetches the grouped trend for the current groupBy ("none" by default)',
+        () async {
+      final dashboardApi = FakeDashboardApi();
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+
+      await provider.load();
+
+      expect(dashboardApi.lastRequestedGroupBy, 'none');
+      expect(provider.groupedTrend, isNotNull);
+    });
+
+    test('setGroupBy re-fetches the trend for the new grouping and updates groupBy', () async {
+      final dashboardApi = FakeDashboardApi();
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+      await provider.load();
+
+      await provider.setGroupBy('asset_class');
+
+      expect(provider.groupBy, 'asset_class');
+      expect(dashboardApi.lastRequestedGroupBy, 'asset_class');
+    });
+
+    test('toggleAccountFilter adds/removes an account id from selectedAccountIds', () async {
+      final provider = DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi());
+      await provider.load();
+
+      provider.toggleAccountFilter(7);
+      expect(provider.selectedAccountIds, {7});
+
+      provider.toggleAccountFilter(7);
+      expect(provider.selectedAccountIds, isEmpty);
+    });
   });
 }

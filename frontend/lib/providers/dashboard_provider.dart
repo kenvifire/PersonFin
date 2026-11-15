@@ -26,6 +26,22 @@ class DashboardProvider extends ChangeNotifier {
   String? errorMessage;
   String currency = 'CAD';
 
+  /// Current grouping for [groupedTrend] (e.g. `'none'`, `'asset_class'`,
+  /// `'account'`).
+  String groupBy = 'none';
+
+  /// The trend series grouped by [groupBy], as last fetched by [load] or
+  /// [setGroupBy]. `null` until the first successful fetch.
+  GroupedTrend? groupedTrend;
+
+  /// True while a grouped-trend fetch (triggered by [load] or [setGroupBy])
+  /// is in flight.
+  bool trendLoading = false;
+
+  /// Account ids to restrict the trend chart to when [groupBy] is
+  /// `'account'`. Toggled via [toggleAccountFilter]; starts empty.
+  Set<int> selectedAccountIds = {};
+
   /// Bumped by [reset]; an in-flight [load] that started under an older
   /// generation drops its result instead of writing it, so a response that
   /// belongs to a signed-out session can never land after the reset (or
@@ -54,6 +70,7 @@ class DashboardProvider extends ChangeNotifier {
       errorMessage = e.message;
       state = LoadState.error;
     }
+    await _loadTrend();
     notifyListeners();
   }
 
@@ -67,6 +84,9 @@ class DashboardProvider extends ChangeNotifier {
     data = null;
     drift = [];
     errorMessage = null;
+    groupBy = 'none';
+    groupedTrend = null;
+    selectedAccountIds = {};
     notifyListeners();
   }
 
@@ -92,5 +112,41 @@ class DashboardProvider extends ChangeNotifier {
   Future<void> setCurrency(String newCurrency) async {
     currency = newCurrency;
     await load();
+  }
+
+  /// Switches the trend grouping and re-fetches [groupedTrend] for it.
+  Future<void> setGroupBy(String newGroupBy) async {
+    groupBy = newGroupBy;
+    await _loadTrend();
+  }
+
+  /// Adds [accountId] to [selectedAccountIds] if absent, removes it
+  /// otherwise. Only meaningful when [groupBy] is `'account'`.
+  void toggleAccountFilter(int accountId) {
+    if (selectedAccountIds.contains(accountId)) {
+      selectedAccountIds.remove(accountId);
+    } else {
+      selectedAccountIds.add(accountId);
+    }
+    notifyListeners();
+  }
+
+  /// Fetches [groupedTrend] for the current [currency]/[groupBy]. A failed
+  /// fetch doesn't blank an already-loaded dashboard; the chart card shows
+  /// its own retry affordance instead.
+  Future<void> _loadTrend() async {
+    final generation = _generation;
+    trendLoading = true;
+    notifyListeners();
+    try {
+      final trend = await _dashboardApi.getTrend(currency, groupBy);
+      if (generation != _generation) return;
+      groupedTrend = trend;
+    } on ApiException {
+      // See doc comment.
+    } finally {
+      if (generation == _generation) trendLoading = false;
+    }
+    notifyListeners();
   }
 }
