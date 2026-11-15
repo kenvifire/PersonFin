@@ -14,6 +14,7 @@ import 'package:personfin/models/allocation_target.dart';
 import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/models/drift_flag.dart';
 import 'package:personfin/models/insights.dart';
+import 'package:personfin/models/projection.dart';
 import 'package:personfin/models/todo.dart';
 import 'package:personfin/services/document_picker_service.dart';
 import 'package:personfin/services/image_picker_service.dart';
@@ -177,6 +178,38 @@ class FakeInsightsApi implements InsightsApiBase {
       throw error!;
     }
     return fixedData ?? insightsFor(currency);
+  }
+
+  ProjectionResult? fixedProjection;
+  Object? projectError;
+  String? lastProjectAssetClass;
+  String? lastProjectSuggestion;
+  int? lastProjectHorizonYears;
+  String? lastProjectCurrency;
+
+  @override
+  Future<ProjectionResult> project({
+    required String assetClass,
+    required String suggestion,
+    required int horizonYears,
+    required String currency,
+  }) async {
+    lastProjectAssetClass = assetClass;
+    lastProjectSuggestion = suggestion;
+    lastProjectHorizonYears = horizonYears;
+    lastProjectCurrency = currency;
+    if (projectError != null) {
+      throw projectError!;
+    }
+    return fixedProjection ??
+        ProjectionResult(
+          history: [ProjectionHistoryPoint(takenAt: DateTime(2026, 10, 1), value: 900.0)],
+          unchangedPath: [ProjectionPathPoint(year: 0, value: 1000.0)],
+          suggestedPath: [ProjectionPathPoint(year: 0, value: 1000.0)],
+          reasoning: 'Fixed projection reasoning.',
+          assumedReturns: {'Equity': 7.0},
+          disclaimer: 'Fixed projection disclaimer.',
+        );
   }
 }
 

@@ -16,6 +16,7 @@ import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/models/drift_flag.dart';
 import 'package:personfin/models/holding.dart';
 import 'package:personfin/models/insights.dart';
+import 'package:personfin/models/projection.dart';
 import 'package:personfin/models/snapshot.dart';
 import 'package:personfin/models/todo.dart';
 import 'package:personfin/models/upload.dart';
@@ -60,6 +61,15 @@ class FakeTargetsApi implements TargetsApiBase {
 class FakeInsightsApi implements InsightsApiBase {
   @override
   Future<InsightsData> getInsights(String currency) =>
+      throw UnimplementedError();
+
+  @override
+  Future<ProjectionResult> project({
+    required String assetClass,
+    required String suggestion,
+    required int horizonYears,
+    required String currency,
+  }) =>
       throw UnimplementedError();
 }
 

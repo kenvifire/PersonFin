@@ -20,6 +20,7 @@ import 'package:personfin/models/allocation_target.dart';
 import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/models/drift_flag.dart';
 import 'package:personfin/models/insights.dart';
+import 'package:personfin/models/projection.dart';
 import 'package:personfin/models/todo.dart';
 import 'package:personfin/models/user.dart';
 import 'package:personfin/providers/dashboard_provider.dart';
@@ -141,6 +142,15 @@ class BackendInsightsApi implements InsightsApiBase {
       narrativeUnavailable: false,
     );
   }
+
+  @override
+  Future<ProjectionResult> project({
+    required String assetClass,
+    required String suggestion,
+    required int horizonYears,
+    required String currency,
+  }) =>
+      throw UnimplementedError();
 }
 
 class BackendTodosApi implements TodosApiBase {

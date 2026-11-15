@@ -110,4 +110,44 @@ void main() {
       expect(insights.narrative.actionItems, isEmpty);
     });
   });
+
+  group('project', () {
+    test('project posts the request body and parses a full projection response', () async {
+      http.Request? capturedRequest;
+      String? capturedBody;
+      final mockClient = MockClient((request) async {
+        capturedRequest = request;
+        capturedBody = request.body;
+        return http.Response(
+          jsonEncode({
+            'history': [{'taken_at': '2026-10-01', 'value': 900.0}],
+            'unchanged_path': [{'year': 0, 'value': 1000.0}, {'year': 5, 'value': 1200.0}],
+            'suggested_path': [{'year': 0, 'value': 1000.0}, {'year': 5, 'value': 1300.0}],
+            'reasoning': 'Trimming crypto reduces volatility.',
+            'assumed_returns': {'crypto': 8.0},
+            'disclaimer': 'AI-generated estimate — not financial advice.',
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final apiClient = ApiClient(
+        baseUrl: 'https://api.example.com', httpClient: mockClient, getToken: () => null, onUnauthorized: () {},
+      );
+      final insightsApi = InsightsApi(apiClient);
+
+      final result = await insightsApi.project(
+        assetClass: 'crypto', suggestion: 'Trim crypto to target.', horizonYears: 5, currency: 'CAD',
+      );
+
+      expect(capturedRequest!.url.path, '/insights/project');
+      expect(jsonDecode(capturedBody!), {
+        'asset_class': 'crypto', 'suggestion': 'Trim crypto to target.', 'horizon_years': 5, 'currency': 'CAD',
+      });
+      expect(result.history.first.value, 900.0);
+      expect(result.suggestedPath.last.value, 1300.0);
+      expect(result.assumedReturns['crypto'], 8.0);
+      expect(result.disclaimer, 'AI-generated estimate — not financial advice.');
+    });
+  });
 }
