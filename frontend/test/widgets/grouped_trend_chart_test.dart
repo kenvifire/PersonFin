@@ -56,6 +56,33 @@ void main() {
     expect(barB.spots.single.x, isNot(0.0));
   });
 
+  testWidgets('a single series gets a gradient fill below its line', (tester) async {
+    final series = [
+      TrendSeries(key: 'Total', points: [
+        TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0),
+        TrendSeriesPoint(takenAt: DateTime(2026, 2, 1), value: 120.0),
+      ]),
+    ];
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series))));
+
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    expect(chart.data.lineBarsData.single.belowBarData.show, isTrue);
+    expect(chart.data.lineBarsData.single.belowBarData.gradient, isNotNull);
+  });
+
+  testWidgets('multi-series charts have no gradient fill on any line', (tester) async {
+    final series = [
+      TrendSeries(key: 'equity', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0)]),
+      TrendSeries(key: 'cash', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 50.0)]),
+    ];
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series))));
+
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    for (final bar in chart.data.lineBarsData) {
+      expect(bar.belowBarData.show, isFalse);
+    }
+  });
+
   test('colorForKey assigns the same color to a key regardless of allKeys order', () {
     final colorA = colorForKey('equity', ['equity', 'cash']);
     final colorB = colorForKey('equity', ['cash', 'equity']);

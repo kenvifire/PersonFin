@@ -82,6 +82,19 @@ class GroupedTrendChart extends StatelessWidget {
                     isCurved: true,
                     color: colorForKey(s.key, allKeys),
                     dotData: const FlDotData(show: false),
+                    belowBarData: series.length == 1
+                        ? BarAreaData(
+                            show: true,
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                colorForKey(s.key, allKeys).withValues(alpha: 0.28),
+                                colorForKey(s.key, allKeys).withValues(alpha: 0),
+                              ],
+                            ),
+                          )
+                        : null,
                   ),
               ],
             ),
