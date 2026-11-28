@@ -175,11 +175,76 @@ void main() {
     ]);
 
     final allText = items.map((i) => i?.text ?? '').join('\n');
-    expect(allText, contains('A'));
+    // Assert on 'A: '/'B: ' (the exact row prefix the tooltip renders,
+    // '<key>: <formatted value>'), not bare 'A'/'B' — the formatted
+    // currency value itself (e.g. 'CAD100') already contains the letter
+    // 'A', so a bare-letter assertion would pass even if the series name
+    // never rendered at all.
+    expect(allText, contains('A: '));
     expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(100.0)));
-    expect(allText, isNot(contains('B')));
+    expect(allText, isNot(contains('B: ')));
     expect(allText, isNot(contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(50.0))));
     expect(allText, isNot(contains('Total:')));
+  });
+
+  testWidgets(
+      'touched spots from two different dates do not mix into one tooltip date or Total',
+      (tester) async {
+    // Simulates what fl_chart's real touch handling can hand to
+    // getTooltipItems once chart dates are packed closely together: each
+    // line independently finds its own nearest point within
+    // touchSpotThreshold, so two lines can report points from different
+    // dates in the same touchedSpots list. Build that list by hand (as
+    // the other tests in this file already do) rather than driving a
+    // pixel-perfect tap gesture.
+    final series = [
+      TrendSeries(key: 'A', points: [
+        TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0),
+        TrendSeriesPoint(takenAt: DateTime(2026, 1, 2), value: 999.0),
+      ]),
+      TrendSeries(key: 'B', points: [
+        TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 50.0),
+        TrendSeriesPoint(takenAt: DateTime(2026, 1, 2), value: 888.0),
+      ]),
+      TrendSeries(key: 'C', points: [
+        TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 25.0),
+        TrendSeriesPoint(takenAt: DateTime(2026, 1, 2), value: 777.0),
+      ]),
+    ];
+
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD'))));
+
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    final barA = chart.data.lineBarsData[0];
+    final barB = chart.data.lineBarsData[1];
+    final barC = chart.data.lineBarsData[2];
+
+    // A and B report their Jan 1 (x=0) point; C reports its Jan 2 (x=1)
+    // point instead — a mismatched date, as if fl_chart's independent
+    // nearest-point selection landed on a different point for C.
+    final touchedSpots = [
+      LineBarSpot(barA, 0, barA.spots[0]), // x=0, 100
+      LineBarSpot(barB, 1, barB.spots[0]), // x=0, 50
+      LineBarSpot(barC, 2, barC.spots[1]), // x=1, 777 — mismatched date
+    ];
+
+    final items =
+        chart.data.lineTouchData.touchTooltipData.getTooltipItems(touchedSpots);
+    expect(items, hasLength(3));
+    expect(items[2], isNull); // the mismatched-date spot is excluded entirely
+
+    final allText = items.map((i) => i?.text ?? '').join('\n');
+    expect(allText, contains('A: '));
+    expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(100.0)));
+    expect(allText, contains('B: '));
+    expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(50.0)));
+    expect(allText, isNot(contains('C: ')));
+    expect(allText, isNot(contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(777.0))));
+    // The Total row sums only the two anchor-date (matching) entries —
+    // 100 + 50 = 150 — never C's mismatched-date 777.
+    expect(allText, contains('Total:'));
+    expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(150.0)));
   });
 
   testWidgets('tapping a legend entry hides that series from the chart but keeps it in the legend, dimmed',

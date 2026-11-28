@@ -93,19 +93,43 @@ class _GroupedTrendChartState extends State<GroupedTrendChart> {
                 touchTooltipData: LineTouchTooltipData(
                   getTooltipColor: (_) => kColorChipBackground,
                   getTooltipItems: (touchedSpots) {
-                    final date = sortedDates[touchedSpots.first.x.round()];
-                    final total = touchedSpots.fold<double>(0, (sum, spot) => sum + spot.y);
+                    if (touchedSpots.isEmpty) {
+                      return [];
+                    }
+                    // fl_chart lets each line independently pick its own
+                    // nearest point to the touch (within
+                    // touchSpotThreshold). When chart dates are packed
+                    // closely, different lines can end up reporting points
+                    // from different dates in the same callback. Anchor the
+                    // tooltip to the first spot's date and exclude (return
+                    // null for) any touched spot whose date doesn't match
+                    // it, rather than showing a date heading that doesn't
+                    // apply to every row, or summing values across dates
+                    // into one wrong Total.
+                    final anchorX = touchedSpots.first.x;
+                    final matchingIndices = [
+                      for (var i = 0; i < touchedSpots.length; i++)
+                        if (touchedSpots[i].x == anchorX) i,
+                    ];
+                    final date = sortedDates[anchorX.round()];
+                    final total = matchingIndices.fold<double>(
+                        0, (sum, i) => sum + touchedSpots[i].y);
+                    final lastMatchingIndex = matchingIndices.last;
+
                     return [
                       for (var i = 0; i < touchedSpots.length; i++)
-                        LineTooltipItem(
-                          [
-                            if (i == 0) DateFormat.yMMMd().format(date),
-                            '${visibleSeries[touchedSpots[i].barIndex].key}: ${moneyFormat.format(touchedSpots[i].y)}',
-                            if (i == touchedSpots.length - 1 && touchedSpots.length > 1)
-                              'Total: ${moneyFormat.format(total)}',
-                          ].join('\n'),
-                          const TextStyle(color: kColorTextPrimary, fontSize: 12),
-                        ),
+                        if (touchedSpots[i].x != anchorX)
+                          null
+                        else
+                          LineTooltipItem(
+                            [
+                              if (i == 0) DateFormat.yMMMd().format(date),
+                              '${visibleSeries[touchedSpots[i].barIndex].key}: ${moneyFormat.format(touchedSpots[i].y)}',
+                              if (i == lastMatchingIndex && matchingIndices.length > 1)
+                                'Total: ${moneyFormat.format(total)}',
+                            ].join('\n'),
+                            const TextStyle(color: kColorTextPrimary, fontSize: 12),
+                          ),
                     ];
                   },
                 ),

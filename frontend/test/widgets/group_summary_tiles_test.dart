@@ -42,5 +42,11 @@ void main() {
 
     expect(find.byType(GroupSummaryTiles), findsOneWidget);
     expect(tester.widget<GroupSummaryTiles>(find.byType(GroupSummaryTiles)).series, isEmpty);
+    // Assert on what actually rendered, not just on the widget's input:
+    // GroupSummaryTiles lays its tiles out in a Wrap, so an empty series
+    // list must render no Wrap at all (SizedBox.shrink instead) — this
+    // would still pass the two assertions above even if the widget drew
+    // visible (but empty) tile content.
+    expect(find.byType(Wrap), findsNothing);
   });
 }
