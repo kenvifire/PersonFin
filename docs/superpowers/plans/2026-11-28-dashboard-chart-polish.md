@@ -6,7 +6,7 @@
 
 **Architecture:** Extend the existing `GroupedTrendChart` widget in place using `fl_chart`'s own `BarAreaData` (gradient fill) and `LineTouchData`/`LineTouchTooltipData` (tooltip) APIs, convert it to a `StatefulWidget` to hold local legend-toggle state, and add one new small widget (`GroupSummaryTiles`) that `dashboard_screen.dart` renders conditionally next to the chart. No backend changes; all data comes from the `TrendSeries` list the screen already fetches.
 
-**Tech Stack:** Flutter, `fl_chart` 0.70.2, `intl` (already a dependency, used for currency formatting).
+**Tech Stack:** Flutter, `fl_chart` 1.3.1 (per `frontend/pubspec.lock`), `intl` (already a dependency, used for currency formatting).
 
 **Spec:** `docs/superpowers/specs/2026-11-28-dashboard-chart-polish-design.md`
 
