@@ -1,5 +1,6 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
+import 'package:intl/intl.dart';
 
 import '../models/dashboard.dart';
 import '../theme.dart';
@@ -32,7 +33,11 @@ Color colorForKey(String key, List<String> allKeys) {
 class GroupedTrendChart extends StatelessWidget {
   final List<TrendSeries> series;
 
-  const GroupedTrendChart({super.key, required this.series});
+  /// The currency series values are denominated in (e.g. 'CAD'), used only
+  /// to format money amounts in the tap/hover tooltip.
+  final String currency;
+
+  const GroupedTrendChart({super.key, required this.series, required this.currency});
 
   @override
   Widget build(BuildContext context) {
@@ -60,6 +65,8 @@ class GroupedTrendChart extends StatelessWidget {
       for (var i = 0; i < sortedDates.length; i++) sortedDates[i]: i,
     };
 
+    final moneyFormat = NumberFormat.currency(name: currency, decimalDigits: 0);
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       mainAxisSize: MainAxisSize.min,
@@ -71,7 +78,27 @@ class GroupedTrendChart extends StatelessWidget {
               titlesData: const FlTitlesData(show: false),
               gridData: const FlGridData(show: false),
               borderData: FlBorderData(show: false),
-              lineTouchData: const LineTouchData(enabled: false),
+              lineTouchData: LineTouchData(
+                touchTooltipData: LineTouchTooltipData(
+                  getTooltipColor: (_) => kColorChipBackground,
+                  getTooltipItems: (touchedSpots) {
+                    final date = sortedDates[touchedSpots.first.x.round()];
+                    final total = touchedSpots.fold<double>(0, (sum, spot) => sum + spot.y);
+                    return [
+                      for (var i = 0; i < touchedSpots.length; i++)
+                        LineTooltipItem(
+                          [
+                            if (i == 0) DateFormat.yMMMd().format(date),
+                            '${series[touchedSpots[i].barIndex].key}: ${moneyFormat.format(touchedSpots[i].y)}',
+                            if (i == touchedSpots.length - 1 && touchedSpots.length > 1)
+                              'Total: ${moneyFormat.format(total)}',
+                          ].join('\n'),
+                          const TextStyle(color: kColorTextPrimary, fontSize: 12),
+                        ),
+                    ];
+                  },
+                ),
+              ),
               lineBarsData: [
                 for (final s in series)
                   LineChartBarData(

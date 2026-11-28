@@ -185,7 +185,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
         const SizedBox(height: 16),
         _buildGroupBySelector(provider),
         const SizedBox(height: 12),
-        GroupedTrendChart(series: _visibleSeries(provider, data)),
+        GroupedTrendChart(series: _visibleSeries(provider, data), currency: data.currency),
         // Account filtering is only meaningful once the trend is already
         // split by account — in the other three modes there's nothing for
         // the chips to filter, so they're omitted entirely (v1 limitation).

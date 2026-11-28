@@ -1,6 +1,7 @@
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:intl/intl.dart';
 import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/widgets/grouped_trend_chart.dart';
 
@@ -12,7 +13,8 @@ void main() {
       TrendSeries(key: 'cash', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 50.0)]),
     ];
 
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series))));
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD'))));
 
     final chart = tester.widget<LineChart>(find.byType(LineChart));
     expect(chart.data.lineBarsData, hasLength(2));
@@ -21,7 +23,8 @@ void main() {
   });
 
   testWidgets('an empty series list renders without a LineChart', (tester) async {
-    await tester.pumpWidget(const MaterialApp(home: Scaffold(body: GroupedTrendChart(series: []))));
+    await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: GroupedTrendChart(series: [], currency: 'CAD'))));
 
     expect(find.byType(LineChart), findsNothing);
   });
@@ -44,7 +47,8 @@ void main() {
       ]),
     ];
 
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series))));
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD'))));
 
     final chart = tester.widget<LineChart>(find.byType(LineChart));
     final barA = chart.data.lineBarsData[0];
@@ -63,7 +67,8 @@ void main() {
         TrendSeriesPoint(takenAt: DateTime(2026, 2, 1), value: 120.0),
       ]),
     ];
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series))));
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD'))));
 
     final chart = tester.widget<LineChart>(find.byType(LineChart));
     expect(chart.data.lineBarsData.single.belowBarData.show, isTrue);
@@ -75,7 +80,8 @@ void main() {
       TrendSeries(key: 'equity', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0)]),
       TrendSeries(key: 'cash', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 50.0)]),
     ];
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series))));
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD'))));
 
     final chart = tester.widget<LineChart>(find.byType(LineChart));
     for (final bar in chart.data.lineBarsData) {
@@ -88,5 +94,52 @@ void main() {
     final colorB = colorForKey('equity', ['cash', 'equity']);
 
     expect(colorA, colorB);
+  });
+
+  testWidgets('tapping the chart shows a tooltip with the date and each series value',
+      (tester) async {
+    final series = [
+      TrendSeries(key: 'equity', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0)]),
+      TrendSeries(key: 'cash', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 50.0)]),
+    ];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD')),
+    ));
+
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    final tooltipData = chart.data.lineTouchData.touchTooltipData;
+    final touchedSpots = [
+      LineBarSpot(chart.data.lineBarsData[0], 0, chart.data.lineBarsData[0].spots.single),
+      LineBarSpot(chart.data.lineBarsData[1], 1, chart.data.lineBarsData[1].spots.single),
+    ];
+    final items = tooltipData.getTooltipItems(touchedSpots);
+
+    final allText = items.map((i) => i?.text ?? '').join('\n');
+    expect(allText, contains(DateFormat.yMMMd().format(DateTime(2026, 1, 1))));
+    expect(allText, contains('equity'));
+    expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(100.0)));
+    expect(allText, contains('cash'));
+    expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(50.0)));
+    expect(allText, contains('Total:'));
+    expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(150.0)));
+  });
+
+  testWidgets('a single visible series has no Total row in the tooltip', (tester) async {
+    // Deliberately NOT keyed 'Total' — that would make the real per-series
+    // row ("equity: ...") collide textually with the assertion below for
+    // the wrong reason. 'equity' keeps the assertion meaningful.
+    final series = [
+      TrendSeries(key: 'equity', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0)]),
+    ];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD')),
+    ));
+
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    final items = chart.data.lineTouchData.touchTooltipData.getTooltipItems([
+      LineBarSpot(chart.data.lineBarsData[0], 0, chart.data.lineBarsData[0].spots.single),
+    ]);
+
+    expect(items.map((i) => i?.text ?? '').join('\n'), isNot(contains('Total:')));
   });
 }
