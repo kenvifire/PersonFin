@@ -181,4 +181,39 @@ void main() {
     expect(allText, isNot(contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(50.0))));
     expect(allText, isNot(contains('Total:')));
   });
+
+  testWidgets('tapping a legend entry hides that series from the chart but keeps it in the legend, dimmed',
+      (tester) async {
+    final series = [
+      TrendSeries(key: 'equity', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0)]),
+      TrendSeries(key: 'cash', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 50.0)]),
+    ];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD')),
+    ));
+
+    await tester.tap(find.text('equity'));
+    await tester.pump();
+
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    expect(chart.data.lineBarsData, hasLength(1));
+    expect(find.text('equity'), findsOneWidget); // still in the legend
+    expect(find.text('cash'), findsOneWidget);
+  });
+
+  testWidgets('hiding every series leaves an empty, non-crashing chart', (tester) async {
+    final series = [
+      TrendSeries(key: 'equity', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0)]),
+    ];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD')),
+    ));
+
+    await tester.tap(find.text('equity'));
+    await tester.pump();
+
+    expect(tester.takeException(), isNull);
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    expect(chart.data.lineBarsData, isEmpty);
+  });
 }

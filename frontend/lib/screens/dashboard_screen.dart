@@ -186,7 +186,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
         const SizedBox(height: 16),
         _buildGroupBySelector(provider),
         const SizedBox(height: 12),
-        GroupedTrendChart(series: _visibleSeries(provider, data), currency: data.currency),
+        GroupedTrendChart(
+          key: ValueKey(provider.groupBy),
+          series: _visibleSeries(provider, data),
+          currency: data.currency,
+        ),
         if (provider.groupBy != 'none') ...[
           const SizedBox(height: 12),
           GroupSummaryTiles(series: _visibleSeries(provider, data), currency: data.currency),
