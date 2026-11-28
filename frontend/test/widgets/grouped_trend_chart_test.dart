@@ -142,4 +142,43 @@ void main() {
 
     expect(items.map((i) => i?.text ?? '').join('\n'), isNot(contains('Total:')));
   });
+
+  testWidgets(
+      'a tapped date where not every series has a point shows only the series present there',
+      (tester) async {
+    // Series A: a point in each of Jan/Feb/Mar. Series B: only a point in
+    // Mar (same date-gap setup as the date-alignment test above). Tapping
+    // the Jan point (x=0) only yields a touched spot for A — B has no spot
+    // there at all — so the tooltip must mention only A, never crash, and
+    // never show B's (unrelated, later) value as if it belonged to Jan.
+    final series = [
+      TrendSeries(key: 'A', points: [
+        TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0),
+        TrendSeriesPoint(takenAt: DateTime(2026, 2, 1), value: 110.0),
+        TrendSeriesPoint(takenAt: DateTime(2026, 3, 1), value: 120.0),
+      ]),
+      TrendSeries(key: 'B', points: [
+        TrendSeriesPoint(takenAt: DateTime(2026, 3, 1), value: 50.0),
+      ]),
+    ];
+
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD'))));
+
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    final barA = chart.data.lineBarsData[0];
+    final janSpotA = barA.spots.first;
+    expect(janSpotA.x, 0.0);
+
+    final items = chart.data.lineTouchData.touchTooltipData.getTooltipItems([
+      LineBarSpot(barA, 0, janSpotA),
+    ]);
+
+    final allText = items.map((i) => i?.text ?? '').join('\n');
+    expect(allText, contains('A'));
+    expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(100.0)));
+    expect(allText, isNot(contains('B')));
+    expect(allText, isNot(contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(50.0))));
+    expect(allText, isNot(contains('Total:')));
+  });
 }
