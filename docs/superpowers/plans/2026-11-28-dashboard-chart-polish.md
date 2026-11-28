@@ -135,13 +135,16 @@ testWidgets('tapping the chart shows a tooltip with the date and each series val
   expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(100.0)));
   expect(allText, contains('cash'));
   expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(50.0)));
-  expect(allText, contains('Total'));
+  expect(allText, contains('Total:'));
   expect(allText, contains(NumberFormat.currency(name: 'CAD', decimalDigits: 0).format(150.0)));
 });
 
 testWidgets('a single visible series has no Total row in the tooltip', (tester) async {
+  // Deliberately NOT keyed 'Total' — that would make the real per-series
+  // row ("equity: ...") collide textually with the assertion below for
+  // the wrong reason. 'equity' keeps the assertion meaningful.
   final series = [
-    TrendSeries(key: 'Total', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0)]),
+    TrendSeries(key: 'equity', points: [TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0)]),
   ];
   await tester.pumpWidget(MaterialApp(
     home: Scaffold(body: GroupedTrendChart(series: series, currency: 'CAD')),
@@ -152,7 +155,7 @@ testWidgets('a single visible series has no Total row in the tooltip', (tester) 
     LineBarSpot(chart.data.lineBarsData[0], 0, chart.data.lineBarsData[0].spots.single),
   ]);
 
-  expect(items.map((i) => i?.text ?? '').join('\n'), isNot(contains('Total')));
+  expect(items.map((i) => i?.text ?? '').join('\n'), isNot(contains('Total:')));
 });
 ```
 
