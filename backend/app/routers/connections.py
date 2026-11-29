@@ -30,10 +30,13 @@ from app.schemas.connection import (
     ConnectionCreateOut,
     ConnectionIn,
     ConnectionOut,
+    ConnectionSyncOut,
     ExternalAccountOut,
     LinkAccountIn,
 )
 from app.services.bank_sync import BankSyncProvider, get_bank_sync_provider
+from app.services.fx import FXRateProvider, get_fx_provider
+from app.services.sync_runner import sync_connection
 
 router = APIRouter(prefix="/connections", tags=["connections"])
 
@@ -122,3 +125,17 @@ def list_connections(
     db: Session = Depends(get_db),
 ) -> list[Connection]:
     return db.query(Connection).filter(Connection.user_id == current_user.id).all()
+
+
+@router.post("/{connection_id}/sync", response_model=ConnectionSyncOut)
+def sync_connection_now(
+    connection_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    provider: BankSyncProvider = Depends(get_bank_sync_provider),
+    fx_provider: FXRateProvider = Depends(get_fx_provider),
+) -> Connection:
+    connection = _get_owned_connection_or_404(connection_id, current_user, db)
+    sync_connection(db, connection, provider, fx_provider)
+    db.refresh(connection)
+    return connection

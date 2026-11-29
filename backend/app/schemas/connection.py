@@ -34,6 +34,15 @@ class ConnectionOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+class ConnectionSyncOut(BaseModel):
+    """Result of a sync run (`POST /connections/{id}/sync`). 200 even when
+    `last_sync_error` is set — the sync ran, this just reports whether it
+    succeeded."""
+
+    last_synced_at: datetime | None
+    last_sync_error: str | None
+
+
 class LinkAccountIn(BaseModel):
     """One external account the user chose to link, turned into a real
     `Account` row by `POST /connections/{id}/link-accounts`."""
