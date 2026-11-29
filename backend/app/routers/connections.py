@@ -57,17 +57,23 @@ def create_connection(
     provider: BankSyncProvider = Depends(get_bank_sync_provider),
 ) -> ConnectionCreateOut:
     access_url = provider.claim(payload.setup_token)
+    access_token_encrypted = encrypt_token(access_url)
+
+    # Nothing is persisted until discovery actually succeeds: a transient
+    # `fetch_balances` failure right after a successful claim must not leave
+    # a dangling `Connection` row with no accounts and no way for the user
+    # to retry discovery or delete it.
+    balances = provider.fetch_balances(access_url)
 
     connection = Connection(
         user_id=current_user.id,
         provider="simplefin",
-        access_token_encrypted=encrypt_token(access_url),
+        access_token_encrypted=access_token_encrypted,
     )
     db.add(connection)
     db.commit()
     db.refresh(connection)
 
-    balances = provider.fetch_balances(access_url)
     return ConnectionCreateOut(
         connection_id=connection.id,
         accounts=[

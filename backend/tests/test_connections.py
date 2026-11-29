@@ -1,7 +1,7 @@
 from datetime import date
 
 from app.main import app
-from app.models import Account
+from app.models import Account, Connection
 from app.services.bank_sync import ExternalBalance, get_bank_sync_provider
 from tests.conftest import FakeBankSyncProvider
 
@@ -63,6 +63,21 @@ def test_post_connections_surfaces_fetch_balances_failure_as_503(client, auth_he
     response = client.post("/connections", json={"setup_token": "anything"}, headers=headers)
 
     assert response.status_code == 503
+
+
+def test_post_connections_leaves_no_connection_row_when_fetch_balances_fails(
+    client, auth_header_for, db_session
+):
+    """A successful `claim()` followed by a failing `fetch_balances()` must
+    not leave a dangling `Connection` row behind — nothing is persisted
+    until discovery actually succeeds."""
+    headers = auth_header_for("fetchfailcleanup@example.com")
+    _use_bank_sync_provider(FakeBankSyncProvider(fetch_error="upstream timed out"))
+
+    response = client.post("/connections", json={"setup_token": "anything"}, headers=headers)
+
+    assert response.status_code == 503
+    assert db_session.query(Connection).count() == 0
 
 
 def test_link_accounts_creates_account_rows_with_connection_fields(client, auth_header_for, db_session):
