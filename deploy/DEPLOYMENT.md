@@ -206,6 +206,32 @@ Also confirm `docker` and `docker compose` are usable non-interactively by
 whatever user cron runs this as (typically `root`, if that's who owns
 `/opt/personfin`).
 
+### 2.6 Set up the daily bank-sync cron job
+
+`backend/app/sync_connections.py` pulls current balances for every linked
+`Connection` (SimpleFIN) and writes them as snapshots — the same thing the
+manual "sync now" button in the app does, just looped over every
+connection instead of one. A single connection's sync failure (a revoked
+token, an unsupported currency, a corrupt stored credential) is recorded
+on that connection's `last_sync_error` and never aborts the rest of the
+run.
+
+Unlike `backup-postgres.sh`, this script is Python application code that
+needs the backend's installed dependencies and database connectivity, so
+it runs **inside the already-running `backend` container** via `docker
+compose exec`, rather than directly on the host:
+
+```cron
+0 7 * * * cd /opt/personfin && docker compose exec -T backend python -m app.sync_connections >> /var/log/personfin-sync.log 2>&1
+```
+
+`-T` disables pseudo-TTY allocation, which cron needs since it has no
+TTY to give the container (the same reason `backup-postgres.sh` passes it
+to its own `docker compose exec` call for `pg_dump`). The container's
+`WORKDIR` is `/app` (see `backend/Dockerfile`), with the `app` package
+copied directly under it, so `python -m app.sync_connections` resolves
+without needing to `cd` anywhere inside the container first.
+
 ## 3. First deploy
 
 Run from the developer's own machine (not the VPS) — this requires the
