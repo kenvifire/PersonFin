@@ -25,6 +25,7 @@
 - "Confirm no change" on an account with zero existing snapshots (nothing to copy) must fail clearly, not silently create an empty/garbage snapshot (Task 6).
 - "Confirm no change" must be rejected (409) for a synced account — it only makes sense for manual ones, per the design's anti-goal that a connection's own staleness is a sync failure to surface, not something a user manually papers over (Task 6).
 - The SimpleFIN setup-token claim can itself fail (SimpleFIN's spec: a 403 here can mean the token was already used, or worse, that it's been compromised) — this must surface a clear error during the "connect a bank" flow, not a generic 500 (Task 3).
+- SimpleFIN can report a balance in any currency string; `HoldingIn`'s validator only accepts `SUPPORTED_CURRENCIES` (+ `"CRYPTO"`). One linked account reporting an unsupported currency must record a per-account error and still let every other account on the same connection sync normally (Task 4).
 
 ---
 
@@ -53,9 +54,6 @@ Check the latest stable version (`pip index versions cryptography` or PyPI) and 
 
 ```python
 # backend/tests/test_crypto.py
-import os
-os.environ.setdefault("ENCRYPTION_KEY", Fernet.generate_key().decode())  # see note below
-
 from app.crypto import encrypt_token, decrypt_token
 
 def test_round_trips_a_token():
@@ -64,18 +62,27 @@ def test_round_trips_a_token():
     assert decrypt_token(ciphertext) == "https://user:pass@bridge.simplefin.org/simplefin"
 ```
 
-Note: `conftest.py` sets test environment defaults before any `app.*` import (see Step 7) — write this test assuming `ENCRYPTION_KEY` is already set by `conftest.py`, not by this test file itself; adjust the import order so `app.crypto` is imported after `conftest.py`'s module-level `os.environ.setdefault` calls have run (they always do, since `conftest.py` loads first).
+- [ ] **Step 3: Add `ENCRYPTION_KEY` to `backend/tests/conftest.py`'s test-environment defaults**
 
-- [ ] **Step 3: Run test to verify it fails**
+Add this import and line to the top of `conftest.py`, alongside the existing `os.environ.setdefault` calls (same place as `JWT_SECRET` etc.) — do this now, before running the test below, since `app.config.Settings` will require this env var to exist the moment any test imports anything from `app.*`:
+
+```python
+from cryptography.fernet import Fernet
+os.environ.setdefault("ENCRYPTION_KEY", Fernet.generate_key().decode())
+```
+
+Place the `from cryptography.fernet import Fernet` import with the other early imports at the top of the file, before the `os.environ.setdefault` calls that use it.
+
+- [ ] **Step 4: Run test to verify it fails**
 
 Run: `cd backend && .venv/bin/pytest tests/test_crypto.py -v`
-Expected: FAIL — `app.crypto` doesn't exist yet.
+Expected: FAIL — `app.crypto` doesn't exist yet (not a missing-`ENCRYPTION_KEY` error, since Step 3 already set it).
 
-- [ ] **Step 4: Add `encryption_key: str` to `Settings` in `backend/app/config.py`**
+- [ ] **Step 5: Add `encryption_key: str` to `Settings` in `backend/app/config.py`**
 
 Add it alongside the other required secrets (`jwt_secret`, etc.) — no default, required like the rest.
 
-- [ ] **Step 5: Implement `backend/app/crypto.py`**
+- [ ] **Step 6: Implement `backend/app/crypto.py`**
 
 ```python
 from cryptography.fernet import Fernet
@@ -90,14 +97,10 @@ def decrypt_token(ciphertext: str) -> str:
 
 (`get_settings()` is `@lru_cache`d already — no need to cache the `Fernet` instance separately.)
 
-- [ ] **Step 6: Run test to verify it passes**
+- [ ] **Step 7: Run test to verify it passes**
 
 Run: `cd backend && .venv/bin/pytest tests/test_crypto.py -v`
 Expected: PASS
-
-- [ ] **Step 7: Add `ENCRYPTION_KEY` to `backend/tests/conftest.py`'s test-environment defaults**
-
-Add `os.environ.setdefault("ENCRYPTION_KEY", Fernet.generate_key().decode())` alongside the existing `setdefault` calls at the top of the file (same place as `JWT_SECRET` etc.) — generate a real Fernet key, not an arbitrary string, since `Settings` will pass it straight into `Fernet(...)`.
 
 - [ ] **Step 8: Create `backend/app/models/connection.py`**
 
@@ -333,7 +336,7 @@ def test_get_connections_lists_staleness_fields(...):
     # connection) and last_sync_error (null).
 ```
 
-Write these against the existing test-client/auth-header fixtures already used elsewhere in this test suite (see `tests/test_accounts.py` for the exact pattern — same `current_user` override, same `TestClient` setup).
+Write these against the existing test-client/auth fixtures already used elsewhere in this test suite: `tests/test_accounts.py` for the `current_user`/`TestClient` setup pattern, and `tests/test_insights.py` for how a provider dependency is overridden for a test (`app.dependency_overrides[get_bank_sync_provider] = lambda: FakeBankSyncProvider(...)`, restored afterward) — `test_accounts.py` itself has no provider to override, so follow `test_insights.py` specifically for that part.
 
 - [ ] **Step 2b: Run tests to verify they fail**
 
@@ -379,8 +382,8 @@ git commit -m "feat: add connections router — link a SimpleFIN connection and 
 - Test: `backend/tests/test_sync_runner.py`
 
 **Interfaces:**
-- Consumes: `app.services.bank_sync.{BankSyncProvider, BankSyncError, ExternalBalance}` (Task 2), `app.services.fx.{FXRateProvider, convert}` (existing), `app.models.{Connection, Account, Snapshot, Holding}`.
-- Produces: `sync_connection(db: Session, connection: Connection, provider: BankSyncProvider, fx_provider: FXRateProvider, display_currency: str = "USD") -> None` — the one function both the daily script (Task 5) and `POST /connections/{id}/sync` call. Never raises `BankSyncError` itself — catches it internally and writes `connection.last_sync_error`.
+- Consumes: `app.services.bank_sync.{BankSyncProvider, BankSyncError, ExternalBalance}` (Task 2), `app.services.snapshots.create_snapshot` (existing — **reuse this rather than constructing `Snapshot`/`Holding` by hand**: it already locks in `value_usd`/`fx_rate_to_usd` via `fx.convert` exactly the way every manually-uploaded snapshot does, so a synced snapshot and a manual one are built by the same code path), `app.schemas.snapshot.{SnapshotIn, HoldingIn}` (existing), `app.models.{Connection, Account, Snapshot}`.
+- Produces: `sync_connection(db: Session, connection: Connection, provider: BankSyncProvider, fx_provider: FXRateProvider) -> None` — the one function both the daily script (Task 5) and `POST /connections/{id}/sync` call. Never raises `BankSyncError` itself — catches it internally and writes `connection.last_sync_error`. Also never lets a single account's `HoldingIn` validation failure (e.g. a currency outside `ALLOWED_HOLDING_CURRENCIES` in `app/schemas/snapshot.py`) abort the rest of the connection's accounts — see the new Review Focus item below.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -409,6 +412,14 @@ def test_sync_connection_ignores_a_balance_with_no_matching_linked_account(db_se
     # which no Account references. Assert no Snapshot/Holding is created
     # and no error is recorded — an unlinked discovered account is not
     # an error.
+
+def test_sync_connection_records_a_per_account_error_for_an_unsupported_currency_and_continues(db_session):
+    # Two linked accounts under the same connection. The provider returns
+    # a balance in a currency NOT in app.services.fx.SUPPORTED_CURRENCIES
+    # (e.g. "GBP") for the first account, and a normal CAD balance for
+    # the second. Assert: the second account still gets its Snapshot
+    # (one bad currency must not abort the whole connection's sync), and
+    # connection.last_sync_error mentions the unsupported currency.
 ```
 
 - [ ] **Step 2: Run tests to verify they fail**
@@ -419,7 +430,7 @@ Expected: FAIL — `app.services.sync_runner` doesn't exist yet.
 - [ ] **Step 3: Implement `backend/app/services/sync_runner.py`**
 
 ```python
-def sync_connection(db, connection, provider, fx_provider, display_currency="USD"):
+def sync_connection(db, connection, provider, fx_provider):
     try:
         credential = decrypt_token(connection.access_token_encrypted)
         balances = provider.fetch_balances(credential)
@@ -432,6 +443,7 @@ def sync_connection(db, connection, provider, fx_provider, display_currency="USD
     accounts_by_external_id = {
         a.external_account_id: a for a in connection.accounts if a.external_account_id
     }
+    errors: list[str] = []
     for balance in balances:
         account = accounts_by_external_id.get(balance.external_account_id)
         if account is None:
@@ -444,23 +456,24 @@ def sync_connection(db, connection, provider, fx_provider, display_currency="USD
         )
         if already_synced_today:
             continue
-        value_usd = convert(balance.balance, balance.currency, display_currency, fx_provider)
-        snapshot = Snapshot(account_id=account.id, taken_at=today)
-        db.add(snapshot)
-        db.flush()
-        db.add(Holding(
-            snapshot_id=snapshot.id, label=account.name, asset_class="cash",
-            quantity=None, value=balance.balance, currency=balance.currency,
-            country=account.country or "", value_usd=value_usd,
-            fx_rate_to_usd=value_usd / balance.balance if balance.balance else 1.0,
-        ))
+        try:
+            snapshot_in = SnapshotIn(taken_at=today, holdings=[
+                HoldingIn(
+                    label=account.name, asset_class="cash", quantity=None,
+                    value=balance.balance, currency=balance.currency,
+                    country=account.country or "Unknown",
+                )
+            ])
+            create_snapshot(db, account, snapshot_in, fx_provider)
+        except (ValidationError, FXRateUnavailable) as exc:
+            errors.append(f"{account.name}: {exc}")
 
     connection.last_synced_at = datetime.utcnow()
-    connection.last_sync_error = None
+    connection.last_sync_error = "; ".join(errors) if errors else None
     db.commit()
 ```
 
-(This is a complete reference implementation since the exact persistence shape is pinned by the spec and existing `Holding`/`Snapshot` fields — adapt only if an existing helper for FX-converted holding creation already exists elsewhere in the codebase; check `app/routers/uploads.py` for how a manual upload builds a `Holding` and match its exact field-population convention if it differs from this sketch, e.g. for `fx_rate_to_usd`'s sign/direction.)
+`create_snapshot` commits internally per call (see `app/services/snapshots.py`) and raises nothing but what `HoldingIn`'s pydantic validation (`ValidationError`, e.g. an unsupported currency) or `fx.convert` (`FXRateUnavailable`) can raise — both are caught per-account above so one bad account's data never blocks its connection-mates. `SUPPORTED_CURRENCIES` lives in `app/services/fx.py`; `ALLOWED_HOLDING_CURRENCIES` (which also allows `"CRYPTO"`) lives in `app/schemas/snapshot.py` — import whichever this function actually needs to reference, if any (it doesn't need to check currency itself; `HoldingIn`'s own validator already rejects an unsupported one).
 
 - [ ] **Step 4: Run tests to verify they pass**
 
