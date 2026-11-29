@@ -80,6 +80,10 @@ class _GroupBySensitiveDashboardApi implements DashboardApiBase {
         path: '/accounts/:id',
         builder: (c, s) => Scaffold(body: Text('Account Detail Screen: ${s.pathParameters['id']}')),
       ),
+      GoRoute(
+        path: '/connections',
+        builder: (c, s) => const Scaffold(body: Text('Connections Screen')),
+      ),
     ],
   );
   final widget = ChangeNotifierProvider.value(
@@ -217,6 +221,24 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Account Detail Screen: 7'), findsOneWidget);
+    });
+
+    testWidgets('tapping the Connections app-bar icon navigates to /connections', (tester) async {
+      final provider =
+          DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi());
+      await provider.load();
+
+      final subject = buildSubject(provider);
+      await tester.pumpWidget(subject.widget);
+
+      await tester.tap(find.byTooltip('Connections'));
+      await tester.pumpAndSettle();
+
+      // `push()` creates an `ImperativeRouteMatch`, which `currentLocation`
+      // (RouteMatchList.uri) deliberately excludes — same reason the
+      // account-detail-navigation test above only asserts on the
+      // destination's content, not the location string.
+      expect(find.text('Connections Screen'), findsOneWidget);
     });
 
     testWidgets(

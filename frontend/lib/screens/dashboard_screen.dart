@@ -82,6 +82,11 @@ class _DashboardScreenState extends State<DashboardScreen> {
         title: const Text('Dashboard'),
         actions: [
           CurrencySwitcher(currency: provider.currency, onChanged: provider.setCurrency),
+          IconButton(
+            tooltip: 'Connections',
+            icon: const Icon(Icons.account_balance),
+            onPressed: () => context.push('/connections'),
+          ),
           const SignOutButton(),
           const SizedBox(width: 8),
         ],

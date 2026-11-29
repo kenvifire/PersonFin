@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'api/accounts_api.dart';
 import 'api/api_client.dart';
 import 'api/auth_api.dart';
+import 'api/connections_api.dart';
 import 'api/dashboard_api.dart';
 import 'api/insights_api.dart';
 import 'api/targets_api.dart';
@@ -14,6 +15,7 @@ import 'api/todos_api.dart';
 import 'api/uploads_api.dart';
 import 'auth/auth_service.dart';
 import 'auth/google_auth_service.dart';
+import 'providers/connections_provider.dart';
 import 'providers/dashboard_provider.dart';
 import 'providers/insights_provider.dart';
 import 'providers/todos_provider.dart';
@@ -54,6 +56,7 @@ Future<void> main() async {
   final todosApi = TodosApi(apiClient);
   final uploadsApi = UploadsApi(apiClient);
   final accountsApi = AccountsApi(apiClient);
+  final connectionsApi = BackendConnectionsApi(apiClient);
 
   runApp(MyApp(
     authService: authService,
@@ -64,6 +67,7 @@ Future<void> main() async {
     todosApi: todosApi,
     uploadsApi: uploadsApi,
     accountsApi: accountsApi,
+    connectionsApi: connectionsApi,
   ));
 }
 
@@ -76,6 +80,7 @@ class MyApp extends StatefulWidget {
   final TodosApiBase todosApi;
   final UploadsApiBase uploadsApi;
   final AccountsApiBase accountsApi;
+  final ConnectionsApiBase connectionsApi;
 
   /// Overrides the dashboard's camera-FAB image picker; tests only.
   final ImagePickerService? imagePickerService;
@@ -93,6 +98,7 @@ class MyApp extends StatefulWidget {
     required this.todosApi,
     required this.uploadsApi,
     required this.accountsApi,
+    required this.connectionsApi,
     this.imagePickerService,
     this.documentPickerService,
   });
@@ -105,9 +111,9 @@ class MyApp extends StatefulWidget {
 /// [AuthService]:
 ///
 /// - signed in (at startup with a restored token, or on a fresh login):
-///   load all three, so they fetch the *current* user's data;
+///   load all four, so they fetch the *current* user's data;
 /// - signed out (explicit sign-out, or a 401 anywhere via ApiClient's
-///   `onUnauthorized`): reset all three to an empty `loading` state, so
+///   `onUnauthorized`): reset all four to an empty `loading` state, so
 ///   neither a stale error screen nor the previous user's financial data
 ///   survives into the next sign-in.
 ///
@@ -117,6 +123,7 @@ class _MyAppState extends State<MyApp> {
   late final DashboardProvider _dashboardProvider;
   late final InsightsProvider _insightsProvider;
   late final TodosProvider _todosProvider;
+  late final ConnectionsProvider _connectionsProvider;
   late final GoRouter _router;
   late bool _wasAuthenticated;
 
@@ -132,6 +139,7 @@ class _MyAppState extends State<MyApp> {
       targetsApi: widget.targetsApi,
     );
     _todosProvider = TodosProvider(todosApi: widget.todosApi);
+    _connectionsProvider = ConnectionsProvider(connectionsApi: widget.connectionsApi);
     _router = buildRouter(
       widget.authService,
       imagePickerService: widget.imagePickerService,
@@ -162,6 +170,7 @@ class _MyAppState extends State<MyApp> {
     _dashboardProvider.reset();
     _insightsProvider.reset();
     _todosProvider.reset();
+    _connectionsProvider.reset();
   }
 
   /// Resets first, so anything written while signed out (e.g. a 401 from a
@@ -173,6 +182,7 @@ class _MyAppState extends State<MyApp> {
     _dashboardProvider.load();
     _insightsProvider.load();
     _todosProvider.load();
+    _connectionsProvider.load();
   }
 
   @override
@@ -182,6 +192,7 @@ class _MyAppState extends State<MyApp> {
     _dashboardProvider.dispose();
     _insightsProvider.dispose();
     _todosProvider.dispose();
+    _connectionsProvider.dispose();
     super.dispose();
   }
 
@@ -197,6 +208,7 @@ class _MyAppState extends State<MyApp> {
         ChangeNotifierProvider<DashboardProvider>.value(value: _dashboardProvider),
         ChangeNotifierProvider<InsightsProvider>.value(value: _insightsProvider),
         ChangeNotifierProvider<TodosProvider>.value(value: _todosProvider),
+        ChangeNotifierProvider<ConnectionsProvider>.value(value: _connectionsProvider),
       ],
       child: MaterialApp.router(
         title: 'PersonFin',

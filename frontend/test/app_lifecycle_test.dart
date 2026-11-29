@@ -10,6 +10,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:personfin/api/api_client.dart';
 import 'package:personfin/api/auth_api.dart';
+import 'package:personfin/api/connections_api.dart';
 import 'package:personfin/api/dashboard_api.dart';
 import 'package:personfin/api/insights_api.dart';
 import 'package:personfin/api/targets_api.dart';
@@ -17,6 +18,7 @@ import 'package:personfin/api/todos_api.dart';
 import 'package:personfin/auth/auth_service.dart';
 import 'package:personfin/main.dart';
 import 'package:personfin/models/allocation_target.dart';
+import 'package:personfin/models/connection.dart';
 import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/models/drift_flag.dart';
 import 'package:personfin/models/insights.dart';
@@ -175,6 +177,34 @@ class BackendTodosApi implements TodosApiBase {
   Future<void> deleteTodo(int id) => throw UnimplementedError();
 }
 
+/// A session has no connections in this harness — `listConnections` still
+/// routes through the backend's session check (so an expired token
+/// surfaces the same 401/logout behavior as the other endpoints), but
+/// there's nothing for `signInAs`'s callers to assert on.
+class BackendConnectionsApi implements ConnectionsApiBase {
+  final FakeBackend backend;
+  BackendConnectionsApi(this.backend);
+
+  @override
+  Future<({int connectionId, List<DiscoveredAccount> accounts})> createConnection(
+          String setupToken) =>
+      throw UnimplementedError();
+
+  @override
+  Future<List<LinkedAccount>> linkAccounts(int connectionId, List<LinkAccountSelection> selections) =>
+      throw UnimplementedError();
+
+  @override
+  Future<List<Connection>> listConnections() async {
+    await backend.respond();
+    backend._userToken();
+    return [];
+  }
+
+  @override
+  Future<ConnectionSyncResult> syncNow(int connectionId) => throw UnimplementedError();
+}
+
 class Harness {
   final FakeBackend backend;
   final AuthService authService;
@@ -205,6 +235,7 @@ class Harness {
       todosApi: BackendTodosApi(backend),
       uploadsApi: FakeUploadsApi(extractResult: extractedRecord()),
       accountsApi: FakeAccountsApi(),
+      connectionsApi: BackendConnectionsApi(backend),
       imagePickerService: imagePicker,
     );
     return Harness._(backend, authService, google, imagePicker, app);

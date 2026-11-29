@@ -10,6 +10,7 @@ import 'providers/dashboard_provider.dart';
 import 'providers/projection_provider.dart';
 import 'providers/upload_flow_provider.dart';
 import 'screens/account_detail_screen.dart';
+import 'screens/connections_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/home_shell.dart';
 import 'screens/insights_screen.dart';
@@ -69,6 +70,15 @@ GoRouter buildRouter(
               builder: (c, s) => const InsightsScreen(),
             ),
           ],
+        ),
+        // Top-level (not nested in the ShellRoute, so it gets its own
+        // full-screen back button rather than the bottom-nav shell) — like
+        // /insights/project below, but ConnectionsProvider is wired
+        // app-wide in main.dart (same as DashboardProvider), so this
+        // builder is as plain as /insights's.
+        GoRoute(
+          path: '/connections',
+          builder: (c, s) => const ConnectionsScreen(),
         ),
         // A fresh UploadFlowProvider per visit: every push of /upload starts
         // in `picking`, and the provider is disposed when the route pops.

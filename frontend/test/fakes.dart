@@ -1,16 +1,18 @@
 // Shared hand-written fakes for `DashboardApiBase`/`TargetsApiBase`/
-// `InsightsApiBase`/`TodosApiBase`/`GoogleAuthService`/`ImagePickerService`/
-// `DocumentPickerService`, used by the provider tests and the screen tests
-// across tasks.
+// `InsightsApiBase`/`TodosApiBase`/`ConnectionsApiBase`/`GoogleAuthService`/
+// `ImagePickerService`/`DocumentPickerService`, used by the provider tests
+// and the screen tests across tasks.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:personfin/api/connections_api.dart';
 import 'package:personfin/api/dashboard_api.dart';
 import 'package:personfin/api/insights_api.dart';
 import 'package:personfin/api/targets_api.dart';
 import 'package:personfin/api/todos_api.dart';
 import 'package:personfin/auth/google_auth_service.dart';
 import 'package:personfin/models/allocation_target.dart';
+import 'package:personfin/models/connection.dart';
 import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/models/drift_flag.dart';
 import 'package:personfin/models/insights.dart';
@@ -410,4 +412,122 @@ class GatedInsightsApi implements InsightsApiBase {
       disclaimer: 'x',
     );
   }
+}
+
+List<Connection> connectionsFor() => [
+      Connection(
+        id: 1,
+        provider: 'simplefin',
+        createdAt: DateTime(2026, 10, 1),
+        lastSyncedAt: DateTime(2026, 11, 1),
+        lastSyncError: null,
+      ),
+    ];
+
+List<DiscoveredAccount> discoveredAccountsFor() => [
+      DiscoveredAccount(externalAccountId: 'ext-1', name: 'Checking', currency: 'CAD', balance: 1234.56),
+    ];
+
+class FakeConnectionsApi implements ConnectionsApiBase {
+  final List<Connection>? fixedConnections;
+  final Object? listError;
+  final ({int connectionId, List<DiscoveredAccount> accounts})? fixedCreateResult;
+  final Object? createError;
+  final List<LinkedAccount>? fixedLinkedAccounts;
+  final Object? linkError;
+  final ConnectionSyncResult? fixedSyncResult;
+  final Object? syncError;
+
+  String? lastSetupToken;
+  int? lastLinkConnectionId;
+  List<LinkAccountSelection>? lastSelections;
+  int? lastSyncedConnectionId;
+  int listCallCount = 0;
+
+  FakeConnectionsApi({
+    this.fixedConnections,
+    this.listError,
+    this.fixedCreateResult,
+    this.createError,
+    this.fixedLinkedAccounts,
+    this.linkError,
+    this.fixedSyncResult,
+    this.syncError,
+  });
+
+  @override
+  Future<({int connectionId, List<DiscoveredAccount> accounts})> createConnection(
+      String setupToken) async {
+    lastSetupToken = setupToken;
+    if (createError != null) {
+      throw createError!;
+    }
+    return fixedCreateResult ?? (connectionId: 1, accounts: discoveredAccountsFor());
+  }
+
+  @override
+  Future<List<LinkedAccount>> linkAccounts(
+      int connectionId, List<LinkAccountSelection> selections) async {
+    lastLinkConnectionId = connectionId;
+    lastSelections = selections;
+    if (linkError != null) {
+      throw linkError!;
+    }
+    return fixedLinkedAccounts ??
+        [
+          LinkedAccount(
+            id: 42,
+            name: 'Checking',
+            institution: 'Big Bank',
+            accountType: 'checking',
+            createdAt: DateTime(2026, 11, 1),
+            connectionId: connectionId,
+            country: 'CA',
+          ),
+        ];
+  }
+
+  @override
+  Future<List<Connection>> listConnections() async {
+    listCallCount++;
+    if (listError != null) {
+      throw listError!;
+    }
+    return fixedConnections ?? connectionsFor();
+  }
+
+  @override
+  Future<ConnectionSyncResult> syncNow(int connectionId) async {
+    lastSyncedConnectionId = connectionId;
+    if (syncError != null) {
+      throw syncError!;
+    }
+    return fixedSyncResult ?? ConnectionSyncResult(lastSyncedAt: DateTime(2026, 11, 29), lastSyncError: null);
+  }
+}
+
+/// [ConnectionsApiBase] whose `listConnections` waits on [gate] before
+/// returning, so a test can interleave other calls (e.g. a reset) while a
+/// load is in flight. Mirrors `GatedDashboardApi`.
+class GatedConnectionsApi implements ConnectionsApiBase {
+  final gate = Completer<void>();
+
+  @override
+  Future<({int connectionId, List<DiscoveredAccount> accounts})> createConnection(
+          String setupToken) =>
+      throw UnimplementedError('GatedConnectionsApi.createConnection is not used by these tests');
+
+  @override
+  Future<List<LinkedAccount>> linkAccounts(int connectionId, List<LinkAccountSelection> selections) =>
+      throw UnimplementedError('GatedConnectionsApi.linkAccounts is not used by these tests');
+
+  @override
+  Future<List<Connection>> listConnections() async {
+    await gate.future;
+    return connectionsFor();
+  }
+
+  @override
+  Future<ConnectionSyncResult> syncNow(int connectionId) =>
+      throw UnimplementedError('GatedConnectionsApi.syncNow is not used by these tests');
 }

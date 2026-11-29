@@ -3,6 +3,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:personfin/api/accounts_api.dart';
 import 'package:personfin/api/auth_api.dart';
+import 'package:personfin/api/connections_api.dart';
 import 'package:personfin/api/dashboard_api.dart';
 import 'package:personfin/api/insights_api.dart';
 import 'package:personfin/api/targets_api.dart';
@@ -12,6 +13,7 @@ import 'package:personfin/auth/auth_service.dart';
 import 'package:personfin/main.dart';
 import 'package:personfin/models/account.dart';
 import 'package:personfin/models/allocation_target.dart';
+import 'package:personfin/models/connection.dart';
 import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/models/drift_flag.dart';
 import 'package:personfin/models/holding.dart';
@@ -133,6 +135,23 @@ class FakeAccountsApi implements AccountsApiBase {
   Future<List<SnapshotOut>> listSnapshots(int accountId) => throw UnimplementedError();
 }
 
+class FakeConnectionsApi implements ConnectionsApiBase {
+  @override
+  Future<({int connectionId, List<DiscoveredAccount> accounts})> createConnection(
+          String setupToken) =>
+      throw UnimplementedError();
+
+  @override
+  Future<List<LinkedAccount>> linkAccounts(int connectionId, List<LinkAccountSelection> selections) =>
+      throw UnimplementedError();
+
+  @override
+  Future<List<Connection>> listConnections() => throw UnimplementedError();
+
+  @override
+  Future<ConnectionSyncResult> syncNow(int connectionId) => throw UnimplementedError();
+}
+
 void main() {
   testWidgets(
       'app builds and shows the login screen when no session is persisted',
@@ -150,6 +169,7 @@ void main() {
       todosApi: FakeTodosApi(),
       uploadsApi: FakeUploadsApi(),
       accountsApi: FakeAccountsApi(),
+      connectionsApi: FakeConnectionsApi(),
     ));
     await tester.pumpAndSettle();
 
