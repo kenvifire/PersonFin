@@ -27,6 +27,9 @@ class Settings(BaseSettings):
     jwt_secret: str
     google_client_id: str
     google_client_secret: str
+    # Fernet key used to encrypt/decrypt stored bank-connection credentials
+    # (see app.crypto).
+    encryption_key: str
     fx_api_key: str | None = None
     # Local disk only — not a secret, just a path. Screenshots never leave
     # the server except for the one vision-extraction API call.

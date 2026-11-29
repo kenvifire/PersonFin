@@ -2,6 +2,8 @@ import os
 import sys
 from pathlib import Path
 
+from cryptography.fernet import Fernet
+
 # Make the `app` package importable regardless of the directory pytest is
 # invoked from (e.g. `pytest backend/tests/test_health.py` from the repo root).
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -14,6 +16,7 @@ os.environ.setdefault("JWT_SECRET", "test-jwt-secret-at-least-32-bytes-long")
 os.environ.setdefault("GOOGLE_CLIENT_ID", "test-google-client-id")
 os.environ.setdefault("GOOGLE_CLIENT_SECRET", "test-google-client-secret")
 os.environ.setdefault("OPENAI_API_KEY", "test-openai-key")
+os.environ.setdefault("ENCRYPTION_KEY", Fernet.generate_key().decode())
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
