@@ -169,9 +169,17 @@ class ConnectionsProvider extends ChangeNotifier {
   /// `BackendConnectionsApi.syncNow`'s doc comment). A thrown
   /// [ApiException] (the sync request itself failed) sets [errorMessage]
   /// instead, leaving [connections] untouched.
+  ///
+  /// Guarded by [_generation] (captured before the request, checked after
+  /// it resolves — see `DashboardProvider.refreshDrift`'s identical
+  /// pattern): a response that lands after [reset] (e.g. the user signed
+  /// out while this sync was in flight) must never overwrite whatever
+  /// [connections] holds for the new session.
   Future<void> syncNow(int connectionId) async {
+    final generation = _generation;
     try {
       final result = await _connectionsApi.syncNow(connectionId);
+      if (generation != _generation) return;
       connections = [
         for (final connection in connections)
           if (connection.id == connectionId)
@@ -187,6 +195,7 @@ class ConnectionsProvider extends ChangeNotifier {
       ];
       errorMessage = null;
     } on ApiException catch (e) {
+      if (generation != _generation) return;
       errorMessage = e.message;
     }
     notifyListeners();

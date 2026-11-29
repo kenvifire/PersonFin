@@ -243,5 +243,27 @@ void main() {
       expect(provider.state, LoadState.loading);
       expect(provider.connections, isEmpty);
     });
+
+    // Review Focus: a sync still in flight when the session ends (sign-out,
+    // or a 401 anywhere else triggering reset()) must not let its response
+    // land afterwards and overwrite whatever `connections` holds for the
+    // new session — mirrors `DashboardProvider.refreshDrift`'s identical
+    // `_generation` guard.
+    test('a syncNow() still in flight when reset() is called does not write its result afterwards',
+        () async {
+      final api = GatedConnectionsApi();
+      api.gate.complete(); // Only syncNow's gate matters for this test.
+      final provider = ConnectionsProvider(connectionsApi: api);
+      await provider.load();
+      final connectionId = provider.connections.first.id;
+
+      final pending = provider.syncNow(connectionId);
+      provider.reset();
+      api.syncGate.complete();
+      await pending;
+
+      expect(provider.state, LoadState.loading);
+      expect(provider.connections, isEmpty);
+    });
   });
 }

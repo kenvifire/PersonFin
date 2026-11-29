@@ -506,11 +506,17 @@ class FakeConnectionsApi implements ConnectionsApiBase {
   }
 }
 
-/// [ConnectionsApiBase] whose `listConnections` waits on [gate] before
-/// returning, so a test can interleave other calls (e.g. a reset) while a
-/// load is in flight. Mirrors `GatedDashboardApi`.
+/// [ConnectionsApiBase] whose `listConnections` waits on [gate], and whose
+/// `syncNow` waits on [syncGate], before returning — each independently,
+/// so a test can interleave another call (e.g. a reset) while either one
+/// is in flight without the two racing each other. Mirrors
+/// `GatedDashboardApi`.
 class GatedConnectionsApi implements ConnectionsApiBase {
   final gate = Completer<void>();
+  final syncGate = Completer<void>();
+  final ConnectionSyncResult? fixedSyncResult;
+
+  GatedConnectionsApi({this.fixedSyncResult});
 
   @override
   Future<({int connectionId, List<DiscoveredAccount> accounts})> createConnection(
@@ -528,6 +534,9 @@ class GatedConnectionsApi implements ConnectionsApiBase {
   }
 
   @override
-  Future<ConnectionSyncResult> syncNow(int connectionId) =>
-      throw UnimplementedError('GatedConnectionsApi.syncNow is not used by these tests');
+  Future<ConnectionSyncResult> syncNow(int connectionId) async {
+    await syncGate.future;
+    return fixedSyncResult ??
+        ConnectionSyncResult(lastSyncedAt: DateTime(2026, 11, 29), lastSyncError: null);
+  }
 }
