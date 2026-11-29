@@ -41,8 +41,17 @@ class Connection {
         id: json['id'] as int,
         provider: json['provider'] as String,
         createdAt: DateTime.parse(json['created_at'] as String),
-        lastSyncedAt:
-            json['last_synced_at'] == null ? null : DateTime.parse(json['last_synced_at'] as String),
+        // The backend stores/serializes this as naive UTC, with no
+        // `Z`/offset suffix. `DateTime.parse` treats a suffix-less string
+        // as LOCAL time, which would silently misinterpret a UTC instant
+        // as if it were already in the viewer's timezone (e.g. a 14:00 UTC
+        // sync would display as "14:00" even for a viewer in Singapore,
+        // instead of the correct "22:00"). Appending "Z" tells `parse` the
+        // string is UTC, so the resulting `DateTime` is correct — callers
+        // still need `.toLocal()` when displaying it.
+        lastSyncedAt: json['last_synced_at'] == null
+            ? null
+            : DateTime.parse('${json['last_synced_at']}Z'),
         lastSyncError: json['last_sync_error'] as String?,
       );
 }
@@ -58,8 +67,14 @@ class ConnectionSyncResult {
   ConnectionSyncResult({required this.lastSyncedAt, required this.lastSyncError});
 
   factory ConnectionSyncResult.fromJson(Map<String, dynamic> json) => ConnectionSyncResult(
-        lastSyncedAt:
-            json['last_synced_at'] == null ? null : DateTime.parse(json['last_synced_at'] as String),
+        // Same naive-UTC-timestamp handling as `Connection.fromJson` — see
+        // its doc comment. This result's `lastSyncedAt` is written
+        // straight into a `Connection` by `ConnectionsProvider.syncNow`,
+        // so it must be parsed as UTC here too, not just on the initial
+        // `GET /connections` load.
+        lastSyncedAt: json['last_synced_at'] == null
+            ? null
+            : DateTime.parse('${json['last_synced_at']}Z'),
         lastSyncError: json['last_sync_error'] as String?,
       );
 }

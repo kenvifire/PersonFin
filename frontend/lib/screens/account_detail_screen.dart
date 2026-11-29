@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../models/account.dart';
 import '../models/snapshot.dart';
 import '../providers/account_detail_provider.dart';
+import '../providers/dashboard_provider.dart';
 
 /// Shown after tapping an account in the dashboard's breakdown list: the
 /// account's current holdings (its most recent snapshot), its full
@@ -45,6 +46,13 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
       ),
       body: _buildBody(context, provider),
     );
+  }
+
+  /// Midnight today, comparable to [SnapshotOut.takenAt] (a date-only
+  /// value parsed from a `yyyy-MM-dd` string, i.e. also midnight).
+  DateTime _today() {
+    final now = DateTime.now();
+    return DateTime(now.year, now.month, now.day);
   }
 
   /// Pops back once the account is actually deleted — scheduled via a
@@ -115,10 +123,15 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
           const SizedBox(height: 8),
           for (final holding in latest.holdings) _buildHoldingTile(holding),
         ],
-        // Only a manual account's holdings can be confirmed unchanged — a
+        // "Confirm no change" only makes sense for a manual account (a
         // synced account's holdings come from its connection, not a user
-        // confirmation.
-        if (account.connectionId == null) ...[
+        // confirmation) that actually has a snapshot to confirm forward,
+        // and whose latest snapshot is from before today — once it's
+        // already current as of today (confirmed earlier today, or
+        // same-day upload), confirming again can't succeed (see the
+        // backend's matching 409 in `confirm_current`) and the button
+        // would just be a dead end.
+        if (account.connectionId == null && latest != null && latest.takenAt.isBefore(_today())) ...[
           const SizedBox(height: 16),
           ElevatedButton(
             onPressed: () => _confirmNoChange(provider),
@@ -194,11 +207,21 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
   }
 
   Future<void> _confirmNoChange(AccountDetailProvider provider) async {
+    // Captured before the `await`: once `confirmNoChange()` resolves, the
+    // only way to tell success from failure is whether it set
+    // `errorMessage` — reading it fresh below avoids relying on `context`
+    // if the widget were ever unmounted mid-call.
+    final dashboardProvider = context.read<DashboardProvider>();
     await provider.confirmNoChange();
     if (!mounted) return;
     if (provider.errorMessage != null) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(provider.errorMessage!)));
+      return;
     }
+    // A new snapshot was just created dated today — the dashboard's net
+    // worth/staleness must reflect it without waiting for the user to
+    // navigate back and trigger a reload some other way.
+    await dashboardProvider.load();
   }
 
   Future<void> _confirmDelete(AccountDetailProvider provider) async {

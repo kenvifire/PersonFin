@@ -10,8 +10,10 @@ import 'package:personfin/api/api_client.dart';
 import 'package:personfin/models/account.dart';
 import 'package:personfin/models/snapshot.dart';
 import 'package:personfin/providers/account_detail_provider.dart';
+import 'package:personfin/providers/dashboard_provider.dart';
 import 'package:personfin/screens/account_detail_screen.dart';
 
+import '../fakes.dart';
 import '../providers/account_detail_provider_test.dart' show FakeAccountsApi;
 
 AccountSummaryLite _account({int id = 5, int? connectionId}) => AccountSummaryLite(
@@ -42,21 +44,38 @@ SnapshotOut _snapshot({DateTime? takenAt, List<HoldingOut>? holdings}) => Snapsh
           ],
     );
 
-({Widget widget, GoRouter router}) buildSubject(AccountDetailProvider provider) {
+/// [dashboardProvider] defaults to a fresh one backed by [FakeDashboardApi]/
+/// [FakeTargetsApi] — `AccountDetailScreen` reads `DashboardProvider` (Fix
+/// 2: reloading the dashboard after a successful "Confirm no change") from
+/// the same widget tree, so every test needs one available even when it
+/// isn't the thing under test.
+({Widget widget, GoRouter router, DashboardProvider dashboardProvider}) buildSubject(
+  AccountDetailProvider provider, {
+  DashboardProvider? dashboardProvider,
+}) {
+  final resolvedDashboardProvider = dashboardProvider ??
+      DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi());
   final router = GoRouter(
     initialLocation: '/dashboard',
     routes: [
       GoRoute(path: '/dashboard', builder: (c, s) => const Scaffold(body: Text('Dashboard Screen'))),
       GoRoute(
         path: '/accounts/5',
-        builder: (c, s) => ChangeNotifierProvider<AccountDetailProvider>.value(
-          value: provider,
+        builder: (c, s) => MultiProvider(
+          providers: [
+            ChangeNotifierProvider<AccountDetailProvider>.value(value: provider),
+            ChangeNotifierProvider<DashboardProvider>.value(value: resolvedDashboardProvider),
+          ],
           child: const AccountDetailScreen(),
         ),
       ),
     ],
   );
-  return (widget: MaterialApp.router(routerConfig: router), router: router);
+  return (
+    widget: MaterialApp.router(routerConfig: router),
+    router: router,
+    dashboardProvider: resolvedDashboardProvider,
+  );
 }
 
 String currentLocation(GoRouter router) =>
@@ -308,6 +327,42 @@ void main() {
       expect(find.text('Confirm no change'), findsNothing);
     });
 
+    // Review Focus (Fix 5): the button must not be offered when it can't
+    // possibly succeed — no snapshot at all, or the latest snapshot is
+    // already dated today (confirming again today is a dead end the
+    // backend would reject with 409; see
+    // `test_confirm_current_rejects_an_account_already_confirmed_today`).
+    testWidgets(
+        'Confirm no change is hidden when the latest snapshot is already dated today, and shown '
+        "when it's from before today",
+        (tester) async {
+      final todayApi = FakeAccountsApi(
+        getAccountResult: _account(connectionId: null),
+        listSnapshotsResult: [_snapshot(takenAt: DateTime.now())],
+      );
+      final todayProvider = AccountDetailProvider(accountsApi: todayApi);
+      await todayProvider.load(5);
+      final todaySubject = buildSubject(todayProvider);
+      await tester.pumpWidget(todaySubject.widget);
+      todaySubject.router.push('/accounts/5');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Confirm no change'), findsNothing);
+
+      final yesterdayApi = FakeAccountsApi(
+        getAccountResult: _account(connectionId: null),
+        listSnapshotsResult: [_snapshot(takenAt: DateTime.now().subtract(const Duration(days: 1)))],
+      );
+      final yesterdayProvider = AccountDetailProvider(accountsApi: yesterdayApi);
+      await yesterdayProvider.load(5);
+      final yesterdaySubject = buildSubject(yesterdayProvider);
+      await tester.pumpWidget(yesterdaySubject.widget);
+      yesterdaySubject.router.push('/accounts/5');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Confirm no change'), findsOneWidget);
+    });
+
     testWidgets('tapping Confirm no change calls the API and reloads', (tester) async {
       final api = FakeAccountsApi(
         getAccountResult: _account(connectionId: null),
@@ -334,6 +389,61 @@ void main() {
       // current holdings' "As of" date — proof the screen actually
       // reloaded rather than just calling the API.
       expect(find.textContaining('Nov 29, 2026'), findsOneWidget);
+    });
+
+    // Review Focus (Fix 2): a successful "Confirm no change" creates a new
+    // snapshot, which changes the account's (and the dashboard's) net
+    // worth/staleness — but nothing reloaded `DashboardProvider` to
+    // reflect it until some unrelated navigation happened to trigger a
+    // reload. Proven here via `FakeDashboardApi.callCount`.
+    testWidgets('a successful Confirm no change reloads the dashboard', (tester) async {
+      final api = FakeAccountsApi(
+        getAccountResult: _account(connectionId: null),
+        listSnapshotsResult: [_snapshot(takenAt: DateTime(2026, 11, 8))],
+      );
+      final provider = AccountDetailProvider(accountsApi: api);
+      await provider.load(5);
+      final dashboardApi = FakeDashboardApi();
+      final dashboardProvider =
+          DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+      await dashboardProvider.load();
+      expect(dashboardApi.callCount, 1);
+
+      final subject = buildSubject(provider, dashboardProvider: dashboardProvider);
+      await tester.pumpWidget(subject.widget);
+      subject.router.push('/accounts/5');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Confirm no change'));
+      await tester.pumpAndSettle();
+
+      expect(api.capturedConfirmCurrentId, 5);
+      expect(dashboardApi.callCount, 2);
+    });
+
+    testWidgets('a 409 confirming no change does not reload the dashboard', (tester) async {
+      final api = FakeAccountsApi(
+        getAccountResult: _account(connectionId: null),
+        listSnapshotsResult: [_snapshot()],
+        confirmCurrentError: ApiException(409, 'Account is synced and cannot be confirmed manually'),
+      );
+      final provider = AccountDetailProvider(accountsApi: api);
+      await provider.load(5);
+      final dashboardApi = FakeDashboardApi();
+      final dashboardProvider =
+          DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+      await dashboardProvider.load();
+      expect(dashboardApi.callCount, 1);
+
+      final subject = buildSubject(provider, dashboardProvider: dashboardProvider);
+      await tester.pumpWidget(subject.widget);
+      subject.router.push('/accounts/5');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Confirm no change'));
+      await tester.pumpAndSettle();
+
+      expect(dashboardApi.callCount, 1);
     });
 
     testWidgets('a 409 confirming no change shows the message and keeps the screen open', (tester) async {

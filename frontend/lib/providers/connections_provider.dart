@@ -103,16 +103,26 @@ class ConnectionsProvider extends ChangeNotifier {
   /// [discoveredAccounts] and moves to [ConnectFlowState.discovered]. On a
   /// thrown [ApiException], sets [connectErrorMessage] and moves to
   /// [ConnectFlowState.error].
+  ///
+  /// Guarded by [_generation] (captured before the request, checked after
+  /// it resolves — same pattern as [syncNow]): if the user signs out while
+  /// this claim is in flight, the response (which can carry another
+  /// bank's real account names/balances via [discoveredAccounts]) must
+  /// never be written into the now-reset provider, where the next user to
+  /// sign in on this browser could see it.
   Future<void> startConnection(String setupToken) async {
+    final generation = _generation;
     connectState = ConnectFlowState.discovering;
     connectErrorMessage = null;
     notifyListeners();
     try {
       final result = await _connectionsApi.createConnection(setupToken);
+      if (generation != _generation) return;
       _pendingConnectionId = result.connectionId;
       discoveredAccounts = result.accounts;
       connectState = ConnectFlowState.discovered;
     } on ApiException catch (e) {
+      if (generation != _generation) return;
       connectErrorMessage = e.message;
       connectState = ConnectFlowState.error;
     }
@@ -131,19 +141,28 @@ class ConnectionsProvider extends ChangeNotifier {
   /// Does nothing if called outside the flow (no pending connection) —
   /// defensive only; the screen never calls this before a successful
   /// [startConnection].
+  ///
+  /// Guarded by [_generation] (same pattern as [startConnection]/
+  /// [syncNow]): lower stakes than [startConnection] since this only
+  /// writes [connections] (via [load]) on success, but the same class of
+  /// bug — a response landing after sign-out must not write into the
+  /// reset provider.
   Future<void> confirmLink(List<LinkAccountSelection> selections) async {
     final connectionId = _pendingConnectionId;
     if (connectionId == null) return;
+    final generation = _generation;
     connectState = ConnectFlowState.linking;
     notifyListeners();
     try {
       await _connectionsApi.linkAccounts(connectionId, selections);
+      if (generation != _generation) return;
       connectState = ConnectFlowState.idle;
       discoveredAccounts = [];
       connectErrorMessage = null;
       _pendingConnectionId = null;
       await load();
     } on ApiException catch (e) {
+      if (generation != _generation) return;
       connectErrorMessage = e.message;
       connectState = ConnectFlowState.error;
       notifyListeners();

@@ -265,5 +265,28 @@ void main() {
       expect(provider.state, LoadState.loading);
       expect(provider.connections, isEmpty);
     });
+
+    // Review Focus (Fix 7): `startConnection()` had the same missing
+    // `_generation` guard as `syncNow()` (fixed above in Task 8's own
+    // review round), but with higher stakes — a response landing after
+    // `reset()` would write `discoveredAccounts` (another bank's real
+    // account names/balances) and `connectState` into the now-reset
+    // provider, visible to the next user who signs in on this browser.
+    test(
+        'a startConnection() still in flight when reset() is called does not write its result '
+        'afterwards',
+        () async {
+      final api = GatedConnectionsApi();
+      final provider = ConnectionsProvider(connectionsApi: api);
+      provider.beginConnectFlow();
+
+      final pending = provider.startConnection('setup-token-abc');
+      provider.reset();
+      api.createGate.complete();
+      await pending;
+
+      expect(provider.connectState, ConnectFlowState.idle);
+      expect(provider.discoveredAccounts, isEmpty);
+    });
   });
 }

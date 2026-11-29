@@ -5,13 +5,25 @@ import 'package:provider/provider.dart';
 import 'package:personfin/api/api_client.dart';
 import 'package:personfin/models/connection.dart';
 import 'package:personfin/providers/connections_provider.dart';
+import 'package:personfin/providers/dashboard_provider.dart';
 import 'package:personfin/screens/connections_screen.dart';
 
 import '../fakes.dart';
 
-Widget buildSubject(ConnectionsProvider provider) {
-  return ChangeNotifierProvider.value(
-    value: provider,
+/// [dashboardProvider] defaults to a fresh one backed by [FakeDashboardApi]/
+/// [FakeTargetsApi] — `ConnectionsScreen` reads `DashboardProvider` (Fix 2:
+/// reloading the dashboard after a successful sync/link) from the same
+/// widget tree, so every test needs one available even when it isn't the
+/// thing under test.
+Widget buildSubject(ConnectionsProvider provider, {DashboardProvider? dashboardProvider}) {
+  return MultiProvider(
+    providers: [
+      ChangeNotifierProvider<ConnectionsProvider>.value(value: provider),
+      ChangeNotifierProvider<DashboardProvider>.value(
+        value: dashboardProvider ??
+            DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
+      ),
+    ],
     child: const MaterialApp(home: ConnectionsScreen()),
   );
 }
@@ -52,6 +64,34 @@ void main() {
       await tester.pumpWidget(buildSubject(provider));
 
       expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    });
+
+    // Review Focus (Fix 9): `_onProviderChanged` must only clear
+    // `errorMessage` for a background-fetch-style notification (state
+    // already `loaded`), not for a failed `load()` itself (state
+    // `error`) — otherwise the full-screen error view falls back to the
+    // generic "Something went wrong" instead of the real message.
+    // Exercised here via Retry, which calls `load()` again while the
+    // screen's listener is live (the very first `load()` finishes before
+    // the listener is attached in `initState`, so it alone wouldn't catch
+    // a missing guard).
+    testWidgets('a failed load (even on retry) shows the real error, not "Something went wrong"',
+        (tester) async {
+      final api = FakeConnectionsApi(listError: ApiException(503, 'Connections unavailable'));
+      final provider = ConnectionsProvider(connectionsApi: api);
+      await provider.load();
+
+      await tester.pumpWidget(buildSubject(provider));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Connections unavailable'), findsOneWidget);
+      expect(find.text('Something went wrong'), findsNothing);
+
+      await tester.tap(find.text('Retry'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Connections unavailable'), findsOneWidget);
+      expect(find.text('Something went wrong'), findsNothing);
     });
 
     testWidgets('shows an empty state and Connect a bank button when there are no connections',
@@ -115,6 +155,50 @@ void main() {
       // Back on the (now reloaded) connections list.
       expect(provider.connectState, ConnectFlowState.idle);
       expect(find.text('Connect a bank'), findsOneWidget);
+    });
+
+    // Review Focus (Fix 4): SimpleFIN reports liability balances (credit
+    // cards, lines of credit) as negative, which the backend doesn't
+    // support linking yet. The discovered-accounts form must warn about
+    // this and disable selecting it, rather than letting the user pick
+    // it and hit a confusing failure on Confirm.
+    testWidgets('a discovered account with a negative balance is shown disabled with a warning',
+        (tester) async {
+      final api = FakeConnectionsApi(
+        fixedConnections: [],
+        fixedCreateResult: (
+          connectionId: 7,
+          accounts: [
+            DiscoveredAccount(externalAccountId: 'ext-1', name: 'Checking', currency: 'CAD', balance: 1234.56),
+            DiscoveredAccount(externalAccountId: 'ext-2', name: 'Visa Card', currency: 'CAD', balance: -500.0),
+          ],
+        ),
+      );
+      final provider = ConnectionsProvider(connectionsApi: api);
+      await provider.load();
+
+      await tester.binding.setSurfaceSize(const Size(800, 1600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(buildSubject(provider));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Connect a bank'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.widgetWithText(TextField, 'Setup token'), 'setup-token-abc');
+      await tester.pump();
+      await tester.tap(find.text('Continue'));
+      await tester.pumpAndSettle();
+
+      expect(find.textContaining('Not supported yet'), findsOneWidget);
+      final checkbox = tester.widget<CheckboxListTile>(
+        find.ancestor(of: find.textContaining('Visa Card'), matching: find.byType(CheckboxListTile)),
+      );
+      expect(checkbox.value, isFalse);
+      expect(checkbox.onChanged, isNull);
+
+      // Only the supported (positive-balance) account is pre-selected and
+      // editable.
+      expect(find.widgetWithText(TextField, 'Account name'), findsOneWidget);
     });
 
     testWidgets('tapping Cancel during the setup-token step returns to the connections list',
@@ -190,6 +274,74 @@ void main() {
       expect(api.lastSyncedConnectionId, 1);
       expect(find.textContaining('Invalid token'), findsNothing);
       expect(find.textContaining('2026-11-29'), findsOneWidget);
+    });
+
+    // Review Focus (Fix 2): neither `syncNow` nor `confirmLink` reloaded
+    // `DashboardProvider` on success, so the dashboard's net worth never
+    // reflected a sync's or a link's new data until some unrelated
+    // navigation happened to trigger a reload. Proven here for `syncNow`
+    // (and its negative: a failed sync run must NOT reload, since nothing
+    // new was created for the dashboard to show).
+    testWidgets('a successful sync now reloads the dashboard', (tester) async {
+      final api = FakeConnectionsApi(
+        fixedConnections: [
+          Connection(
+            id: 1,
+            provider: 'simplefin',
+            createdAt: DateTime(2026, 10, 1),
+            lastSyncedAt: null,
+            lastSyncError: null,
+          ),
+        ],
+        fixedSyncResult:
+            ConnectionSyncResult(lastSyncedAt: DateTime(2026, 11, 29), lastSyncError: null),
+      );
+      final provider = ConnectionsProvider(connectionsApi: api);
+      await provider.load();
+      final dashboardApi = FakeDashboardApi();
+      final dashboardProvider =
+          DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+      await dashboardProvider.load();
+      expect(dashboardApi.callCount, 1);
+
+      await tester.pumpWidget(buildSubject(provider, dashboardProvider: dashboardProvider));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sync now'));
+      await tester.pumpAndSettle();
+
+      expect(dashboardApi.callCount, 2);
+    });
+
+    testWidgets('a failed sync run (last_sync_error set) does not reload the dashboard',
+        (tester) async {
+      final api = FakeConnectionsApi(
+        fixedConnections: [
+          Connection(
+            id: 1,
+            provider: 'simplefin',
+            createdAt: DateTime(2026, 10, 1),
+            lastSyncedAt: null,
+            lastSyncError: null,
+          ),
+        ],
+        fixedSyncResult: ConnectionSyncResult(lastSyncedAt: null, lastSyncError: 'Provider down'),
+      );
+      final provider = ConnectionsProvider(connectionsApi: api);
+      await provider.load();
+      final dashboardApi = FakeDashboardApi();
+      final dashboardProvider =
+          DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+      await dashboardProvider.load();
+      expect(dashboardApi.callCount, 1);
+
+      await tester.pumpWidget(buildSubject(provider, dashboardProvider: dashboardProvider));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Sync now'));
+      await tester.pumpAndSettle();
+
+      expect(dashboardApi.callCount, 1);
     });
   });
 }

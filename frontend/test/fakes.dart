@@ -506,22 +506,26 @@ class FakeConnectionsApi implements ConnectionsApiBase {
   }
 }
 
-/// [ConnectionsApiBase] whose `listConnections` waits on [gate], and whose
-/// `syncNow` waits on [syncGate], before returning — each independently,
-/// so a test can interleave another call (e.g. a reset) while either one
-/// is in flight without the two racing each other. Mirrors
-/// `GatedDashboardApi`.
+/// [ConnectionsApiBase] whose `listConnections` waits on [gate], whose
+/// `syncNow` waits on [syncGate], and whose `createConnection` waits on
+/// [createGate], before returning — each independently, so a test can
+/// interleave another call (e.g. a reset) while any one of them is in
+/// flight without the others racing it. Mirrors `GatedDashboardApi`.
 class GatedConnectionsApi implements ConnectionsApiBase {
   final gate = Completer<void>();
   final syncGate = Completer<void>();
+  final createGate = Completer<void>();
   final ConnectionSyncResult? fixedSyncResult;
+  final ({int connectionId, List<DiscoveredAccount> accounts})? fixedCreateResult;
 
-  GatedConnectionsApi({this.fixedSyncResult});
+  GatedConnectionsApi({this.fixedSyncResult, this.fixedCreateResult});
 
   @override
   Future<({int connectionId, List<DiscoveredAccount> accounts})> createConnection(
-          String setupToken) =>
-      throw UnimplementedError('GatedConnectionsApi.createConnection is not used by these tests');
+      String setupToken) async {
+    await createGate.future;
+    return fixedCreateResult ?? (connectionId: 1, accounts: discoveredAccountsFor());
+  }
 
   @override
   Future<List<LinkedAccount>> linkAccounts(int connectionId, List<LinkAccountSelection> selections) =>

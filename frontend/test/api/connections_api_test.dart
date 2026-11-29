@@ -76,6 +76,45 @@ void main() {
       );
     });
 
+    // Review Focus (Fix 1): the backend maps a rejected setup token
+    // (`BankSyncError(category="auth")`) to 422, specifically so it is NOT
+    // treated as an expired PersonFin session. This test exercises the
+    // REAL `ApiClient` (not a fake that already assumes a status code) end
+    // to end, through `BackendConnectionsApi`, with a response shaped
+    // exactly like that backend error — proving `onUnauthorized` (which
+    // `main.dart` wires to `authService.logout()`, signing the user out of
+    // the whole app) is never invoked for it. Before the fix, the backend
+    // sent 401 for this case and this exact path would have wrongly
+    // signed the user out.
+    test('a rejected setup token (422) does not trigger onUnauthorized / sign the user out',
+        () async {
+      var onUnauthorizedCalled = false;
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode({
+            'detail': "This bank connection's credentials are invalid or have expired — "
+                "try connecting again.",
+          }),
+          422,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final apiClient = ApiClient(
+        baseUrl: 'https://api.example.com',
+        httpClient: mockClient,
+        getToken: () => null,
+        onUnauthorized: () => onUnauthorizedCalled = true,
+      );
+      final connectionsApi = BackendConnectionsApi(apiClient);
+
+      await expectLater(
+        () => connectionsApi.createConnection('already-used-token'),
+        throwsA(isA<ApiException>().having((e) => e.statusCode, 'statusCode', 422)),
+      );
+
+      expect(onUnauthorizedCalled, isFalse);
+    });
+
     test('linkAccounts posts the selections to /connections/{id}/link-accounts and parses the result',
         () async {
       http.Request? capturedRequest;
@@ -181,10 +220,56 @@ void main() {
       expect(connections.first.id, 1);
       expect(connections.first.provider, 'simplefin');
       expect(connections.first.createdAt, DateTime(2026, 10, 1));
-      expect(connections.first.lastSyncedAt, DateTime(2026, 11, 1));
+      // The backend sends `last_synced_at` as naive UTC (no `Z`/offset
+      // suffix); `Connection.fromJson` must parse it as UTC regardless —
+      // `DateTime.utc(...)` is the instant this JSON actually represents.
+      expect(connections.first.lastSyncedAt, DateTime.utc(2026, 11, 1));
+      expect(connections.first.lastSyncedAt!.isUtc, isTrue);
       expect(connections.first.lastSyncError, isNull);
       expect(connections[1].lastSyncedAt, isNull);
       expect(connections[1].lastSyncError, 'Invalid token');
+    });
+
+    // Review Focus (Fix 10): a naive-UTC timestamp with no timezone marker
+    // must not be silently reinterpreted as the viewer's local time.
+    // Regression guard for the specific symptom described in the review —
+    // a 14:00 UTC sync must convert to the correct local wall-clock time,
+    // not display as "14:00" verbatim for every viewer regardless of
+    // their timezone.
+    test('listConnections parses last_synced_at as UTC so toLocal() converts it correctly',
+        () async {
+      final mockClient = MockClient((request) async {
+        return http.Response(
+          jsonEncode([
+            {
+              'id': 1,
+              'provider': 'simplefin',
+              'created_at': '2026-11-01T00:00:00',
+              'last_synced_at': '2026-11-29T14:00:00',
+              'last_sync_error': null,
+            },
+          ]),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final apiClient = ApiClient(
+        baseUrl: 'https://api.example.com',
+        httpClient: mockClient,
+        getToken: () => null,
+        onUnauthorized: () {},
+      );
+      final connectionsApi = BackendConnectionsApi(apiClient);
+
+      final connections = await connectionsApi.listConnections();
+
+      final parsed = connections.first.lastSyncedAt!;
+      expect(parsed.isUtc, isTrue);
+      expect(parsed.toUtc(), DateTime.utc(2026, 11, 29, 14, 0, 0));
+      // `.toLocal()` must land on the correct instant converted to this
+      // machine's own timezone — not "14:00" verbatim.
+      final expectedLocal = DateTime.utc(2026, 11, 29, 14, 0, 0).toLocal();
+      expect(parsed.toLocal(), expectedLocal);
     });
 
     test('syncNow posts to /connections/{id}/sync and parses the sync result', () async {
@@ -212,7 +297,9 @@ void main() {
 
       expect(capturedRequest!.method, 'POST');
       expect(capturedRequest!.url.path, '/connections/1/sync');
-      expect(result.lastSyncedAt, DateTime(2026, 11, 29));
+      // Same naive-UTC parsing as `Connection.fromJson` — see Fix 10.
+      expect(result.lastSyncedAt, DateTime.utc(2026, 11, 29));
+      expect(result.lastSyncedAt!.isUtc, isTrue);
       expect(result.lastSyncError, isNull);
     });
 

@@ -4,7 +4,7 @@ import 'package:provider/provider.dart';
 
 import '../models/connection.dart';
 import '../providers/connections_provider.dart';
-import '../providers/dashboard_provider.dart' show LoadState;
+import '../providers/dashboard_provider.dart';
 
 /// Lists the user's bank connections (provider, last-synced/error status, a
 /// "Sync now" button per row) and hosts the connect-a-bank flow: tapping
@@ -65,9 +65,18 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
   /// *request* failing, not the sync *run* — see that method's doc
   /// comment) as a SnackBar, mirroring `DashboardScreen`'s handling of its
   /// own background-fetch failures.
+  ///
+  /// Guarded by `state != LoadState.loaded` (mirrors
+  /// `DashboardScreen._onProviderChanged`'s identical guard): without it,
+  /// a failed [ConnectionsProvider.load] notifies with [errorMessage] set
+  /// and `state == LoadState.error`, and this listener would immediately
+  /// clear that message as if it were a background-fetch failure — so the
+  /// full-screen error view (`_buildConnectionsList`'s `LoadState.error`
+  /// case) would then read a `null` message and fall back to the generic
+  /// "Something went wrong" instead of the real error.
   void _onProviderChanged() {
     final message = _provider.errorMessage;
-    if (message == null) return;
+    if (_provider.state != LoadState.loaded || message == null) return;
     _provider.clearErrorMessage();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(message)));
@@ -111,7 +120,12 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
     _accountTypeControllers.clear();
     _selectedExternalIds
       ..clear()
-      ..addAll(accounts.map((account) => account.externalAccountId));
+      // A negative balance (a liability account — credit card, line of
+      // credit) isn't supported yet (see `sync_runner.py`'s negative-
+      // balance handling): don't pre-select it, so a user who doesn't
+      // notice the "not supported yet" label doesn't try to link one by
+      // default.
+      ..addAll(accounts.where((account) => account.balance >= 0).map((account) => account.externalAccountId));
     for (final account in accounts) {
       _nameControllers[account.externalAccountId] = TextEditingController(text: account.name);
       _accountTypeControllers[account.externalAccountId] = TextEditingController();
@@ -189,11 +203,36 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
           style: connection.lastSyncError != null ? const TextStyle(color: Colors.red) : null,
         ),
         trailing: ElevatedButton(
-          onPressed: () => provider.syncNow(connection.id),
+          onPressed: () => _onSyncNow(provider, connection.id),
           child: const Text('Sync now'),
         ),
       ),
     );
+  }
+
+  /// Triggers a manual sync and, only if the *request* succeeded AND the
+  /// sync *run* actually created new data (`last_sync_error` came back
+  /// null — a failed sync run, or a failed request, leaves nothing new
+  /// for the dashboard to reflect), reloads [DashboardProvider] so the
+  /// dashboard's net worth/staleness pick up the new snapshot(s) without
+  /// waiting for an unrelated navigation to trigger a reload.
+  ///
+  /// Can't tell success from failure via `provider.errorMessage` here —
+  /// `_onProviderChanged` (this screen's own listener) already clears it
+  /// synchronously, inside `syncNow`'s own `notifyListeners()` call,
+  /// before this `await` even returns. Instead, [before] is the exact
+  /// [Connection] object `syncNow` either leaves untouched (the request
+  /// itself failed — see `ConnectionsProvider.syncNow`'s doc comment) or
+  /// replaces with a new instance (the request succeeded, whether or not
+  /// the sync *run* itself then recorded a `last_sync_error`).
+  Future<void> _onSyncNow(ConnectionsProvider provider, int connectionId) async {
+    final before = provider.connections.firstWhere((c) => c.id == connectionId);
+    await provider.syncNow(connectionId);
+    if (!mounted) return;
+    final after = provider.connections.firstWhere((c) => c.id == connectionId, orElse: () => before);
+    if (!identical(after, before) && after.lastSyncError == null) {
+      await context.read<DashboardProvider>().load();
+    }
   }
 
   String _statusText(Connection connection) {
@@ -203,7 +242,11 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
     if (connection.lastSyncedAt == null) {
       return 'Never synced';
     }
-    return 'Last synced: ${DateFormat('yyyy-MM-dd HH:mm').format(connection.lastSyncedAt!)}';
+    // `lastSyncedAt` is parsed as UTC (see `Connection.fromJson`); convert
+    // to the viewer's local time before formatting, so e.g. a 14:00 UTC
+    // sync displays as the viewer's actual local time, not "14:00"
+    // regardless of timezone.
+    return 'Last synced: ${DateFormat('yyyy-MM-dd HH:mm').format(connection.lastSyncedAt!.toLocal())}';
   }
 
   Widget _buildTokenEntry(ConnectionsProvider provider) {
@@ -279,6 +322,12 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
 
   Widget _buildDiscoveredAccountRow(DiscoveredAccount account) {
     final selected = _selectedExternalIds.contains(account.externalAccountId);
+    // SimpleFIN reports liability balances (credit cards, lines of
+    // credit) as negative; the backend doesn't support linking them yet
+    // (see `sync_runner.py`'s negative-balance handling) — disabled
+    // rather than hidden, so the user can still see the account exists
+    // and understands why it can't be linked.
+    final unsupported = account.balance < 0;
     return Card(
       key: ValueKey(account.externalAccountId),
       margin: const EdgeInsets.only(bottom: 12),
@@ -292,16 +341,24 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
               title: Text(
                 '${account.name} · ${account.currency} ${account.balance.toStringAsFixed(2)}',
               ),
-              value: selected,
-              onChanged: (value) => setState(() {
-                if (value ?? false) {
-                  _selectedExternalIds.add(account.externalAccountId);
-                } else {
-                  _selectedExternalIds.remove(account.externalAccountId);
-                }
-              }),
+              subtitle: unsupported
+                  ? const Text(
+                      "Not supported yet — liability accounts (negative balance) can't be linked",
+                      style: TextStyle(color: Colors.orange),
+                    )
+                  : null,
+              value: unsupported ? false : selected,
+              onChanged: unsupported
+                  ? null
+                  : (value) => setState(() {
+                        if (value ?? false) {
+                          _selectedExternalIds.add(account.externalAccountId);
+                        } else {
+                          _selectedExternalIds.remove(account.externalAccountId);
+                        }
+                      }),
             ),
-            if (selected)
+            if (selected && !unsupported)
               Padding(
                 padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
                 child: Column(
@@ -351,6 +408,14 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
           ),
     ];
     await provider.confirmLink(selections);
+    if (!mounted) return;
+    // `confirmLink` only returns to `idle` on success (a failure moves to
+    // `ConnectFlowState.error` instead — see its doc comment); newly
+    // linked accounts change net worth, so the dashboard must pick them
+    // up without waiting for an unrelated navigation to trigger a reload.
+    if (provider.connectState == ConnectFlowState.idle) {
+      await context.read<DashboardProvider>().load();
+    }
   }
 
   Widget _buildConnectError(ConnectionsProvider provider) {
