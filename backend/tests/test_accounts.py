@@ -1,3 +1,8 @@
+from datetime import date
+
+from app.models import Account
+
+
 def test_account_crud_scoped_to_user(client, auth_header_for):
     headers_a = auth_header_for("a@example.com")
     headers_b = auth_header_for("b@example.com")
@@ -156,3 +161,96 @@ def test_patch_account_is_a_partial_update(client, auth_header_for):
     assert client.patch(f"/accounts/{created['id']}", json={}, headers=headers).json()["name"] == "New Name"
     assert client.patch(f"/accounts/{created['id']}", json={"institution": None}, headers=headers).status_code == 422
     assert client.get(f"/accounts/{created['id']}", headers=headers).json()["institution"] == "RBC"
+
+
+def test_account_out_includes_connection_id_and_country(client, auth_header_for):
+    headers = auth_header_for("connfields@example.com")
+    created = client.post(
+        "/accounts", json={"name": "Manual", "institution": "RBC", "account_type": "cash"}, headers=headers
+    ).json()
+
+    response = client.get(f"/accounts/{created['id']}", headers=headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["connection_id"] is None
+    assert body["country"] is None
+
+
+def test_confirm_current_copies_the_latest_snapshot_forward(client, auth_header_for, db_session):
+    from app.models import Holding, Snapshot
+
+    headers = auth_header_for("confirm@example.com")
+    account_id = client.post(
+        "/accounts", json={"name": "RBC", "institution": "RBC", "account_type": "cash"}, headers=headers
+    ).json()["id"]
+    assert client.post(f"/accounts/{account_id}/snapshots", json=_SNAPSHOT, headers=headers).status_code == 201
+
+    response = client.post(f"/accounts/{account_id}/confirm-current", headers=headers)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert body["taken_at"] == str(date.today())
+
+    db_session.expire_all()
+    snapshots = (
+        db_session.query(Snapshot)
+        .filter(Snapshot.account_id == account_id)
+        .order_by(Snapshot.taken_at.asc())
+        .all()
+    )
+    assert len(snapshots) == 2
+    original, copy = snapshots
+    assert copy.taken_at == date.today()
+
+    original_holdings = db_session.query(Holding).filter(Holding.snapshot_id == original.id).all()
+    copy_holdings = db_session.query(Holding).filter(Holding.snapshot_id == copy.id).all()
+    assert len(original_holdings) == 1
+    assert len(copy_holdings) == 1
+    original_holding, copy_holding = original_holdings[0], copy_holdings[0]
+
+    assert copy_holding.id != original_holding.id
+    assert copy_holding.snapshot_id != original_holding.snapshot_id
+    for field in (
+        "label",
+        "asset_class",
+        "quantity",
+        "value",
+        "currency",
+        "country",
+        "value_usd",
+        "fx_rate_to_usd",
+    ):
+        assert getattr(copy_holding, field) == getattr(original_holding, field), field
+
+
+def test_confirm_current_rejects_a_synced_account(client, auth_header_for, db_session):
+    from app.models import Connection
+
+    headers = auth_header_for("syncedconfirm@example.com")
+    created = client.post(
+        "/accounts", json={"name": "Synced", "institution": "RBC", "account_type": "cash"}, headers=headers
+    ).json()
+    account = db_session.get(Account, created["id"])
+    connection = Connection(
+        user_id=account.user_id, provider="simplefin", access_token_encrypted="irrelevant"
+    )
+    db_session.add(connection)
+    db_session.flush()
+    account.connection_id = connection.id
+    db_session.commit()
+
+    response = client.post(f"/accounts/{created['id']}/confirm-current", headers=headers)
+
+    assert response.status_code == 409
+
+
+def test_confirm_current_rejects_an_account_with_no_snapshots(client, auth_header_for):
+    headers = auth_header_for("nosnapshotconfirm@example.com")
+    created = client.post(
+        "/accounts", json={"name": "Fresh", "institution": "RBC", "account_type": "cash"}, headers=headers
+    ).json()
+
+    response = client.post(f"/accounts/{created['id']}/confirm-current", headers=headers)
+
+    assert response.status_code == 409

@@ -7,14 +7,17 @@ can only be deleted while it has no snapshots (e.g. one created by
 mistake); otherwise `DELETE` returns 409.
 """
 
+from datetime import date
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.auth.dependencies import get_current_user
 from app.db import get_db
-from app.models import Account, Snapshot, User
+from app.models import Account, Holding, Snapshot, User
 from app.routers._ownership import get_owned_account_or_404
 from app.schemas.account import AccountIn, AccountOut, AccountUpdate
+from app.schemas.snapshot import SnapshotOut
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
 
@@ -63,6 +66,57 @@ def update_account(
     db.commit()
     db.refresh(account)
     return account
+
+
+@router.post("/{account_id}/confirm-current", response_model=SnapshotOut, status_code=status.HTTP_201_CREATED)
+def confirm_current(
+    account_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Snapshot:
+    """A cheap "nothing changed" check-in for a manual account: copies the
+    latest `Snapshot`'s `Holding`s forward to a new snapshot dated today,
+    so the user doesn't have to re-upload a screenshot just to confirm a
+    stale balance is still accurate. Not available for synced accounts —
+    their balances come from the linked `Connection` instead.
+    """
+    account = get_owned_account_or_404(account_id, current_user, db)
+    if account.connection_id is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Synced accounts cannot be manually confirmed",
+        )
+
+    latest = (
+        db.query(Snapshot)
+        .filter(Snapshot.account_id == account.id)
+        .order_by(Snapshot.taken_at.desc())
+        .first()
+    )
+    if latest is None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account has no snapshot to confirm forward",
+        )
+
+    new_snapshot = Snapshot(account_id=account.id, taken_at=date.today())
+    for holding in latest.holdings:
+        new_snapshot.holdings.append(
+            Holding(
+                label=holding.label,
+                asset_class=holding.asset_class,
+                quantity=holding.quantity,
+                value=holding.value,
+                currency=holding.currency,
+                country=holding.country,
+                value_usd=holding.value_usd,
+                fx_rate_to_usd=holding.fx_rate_to_usd,
+            )
+        )
+    db.add(new_snapshot)
+    db.commit()
+    db.refresh(new_snapshot)
+    return new_snapshot
 
 
 @router.delete("/{account_id}", status_code=status.HTTP_204_NO_CONTENT)

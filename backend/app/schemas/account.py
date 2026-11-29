@@ -37,5 +37,10 @@ class AccountOut(BaseModel):
     institution: str
     account_type: str
     created_at: datetime
+    # Null for a manually-entered account; set only for one synced via a
+    # linked Connection (see app.models.account) — lets the frontend tell
+    # the two apart without a second request.
+    connection_id: int | None
+    country: str | None
 
     model_config = {"from_attributes": True}
