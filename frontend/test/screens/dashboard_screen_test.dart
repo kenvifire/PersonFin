@@ -13,6 +13,7 @@ import 'package:personfin/providers/dashboard_provider.dart';
 import 'package:personfin/screens/dashboard_screen.dart';
 import 'package:personfin/services/document_picker_service.dart';
 import 'package:personfin/services/image_picker_service.dart';
+import 'package:personfin/widgets/account_breakdown_list.dart';
 import 'package:personfin/widgets/drift_alert_banner.dart';
 import 'package:personfin/widgets/group_summary_tiles.dart';
 import 'package:personfin/widgets/grouped_trend_chart.dart';
@@ -162,8 +163,9 @@ void main() {
     });
 
     testWidgets(
-        'shows the formatted net worth, account list with asOf dates, and '
+        'shows the formatted net worth, account list with relative staleness, and '
         'no drift banner when drift is empty', (tester) async {
+      final checkingAsOf = DateTime(2026, 1, 5);
       final dashboardData = DashboardData(
         netWorth: 1234.56,
         currency: 'CAD',
@@ -173,7 +175,7 @@ void main() {
           AccountSummary(
             accountId: 1,
             name: 'Checking',
-            asOf: DateTime(2026, 1, 5),
+            asOf: checkingAsOf,
             value: 1000.0,
           ),
           AccountSummary(accountId: 2, name: 'Savings', asOf: null, value: 234.56),
@@ -194,8 +196,8 @@ void main() {
       expect(find.text(expectedNetWorth), findsOneWidget);
       expect(find.text('Checking'), findsOneWidget);
       expect(find.text('Savings'), findsOneWidget);
-      expect(find.textContaining('updated'), findsOneWidget);
-      expect(find.textContaining('no data yet'), findsOneWidget);
+      expect(find.text(relativeStaleness(checkingAsOf, DateTime.now())), findsOneWidget);
+      expect(find.text('no data yet'), findsOneWidget);
       expect(find.byType(DriftAlertBanner), findsNothing);
     });
 

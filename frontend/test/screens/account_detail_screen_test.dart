@@ -14,8 +14,13 @@ import 'package:personfin/screens/account_detail_screen.dart';
 
 import '../providers/account_detail_provider_test.dart' show FakeAccountsApi;
 
-AccountSummaryLite _account({int id = 5}) =>
-    AccountSummaryLite(id: id, name: 'Brokerage', institution: 'Big Bank', accountType: 'brokerage');
+AccountSummaryLite _account({int id = 5, int? connectionId}) => AccountSummaryLite(
+      id: id,
+      name: 'Brokerage',
+      institution: 'Big Bank',
+      accountType: 'brokerage',
+      connectionId: connectionId,
+    );
 
 SnapshotOut _snapshot({DateTime? takenAt, List<HoldingOut>? holdings}) => SnapshotOut(
       id: 1,
@@ -81,6 +86,9 @@ class _HangingAccountsApi implements AccountsApiBase {
 
   @override
   Future<List<SnapshotOut>> listSnapshots(int accountId) => Completer<List<SnapshotOut>>().future;
+
+  @override
+  Future<SnapshotOut> confirmCurrent(int id) => Completer<SnapshotOut>().future;
 }
 
 void main() {
@@ -269,6 +277,87 @@ void main() {
 
       expect(api.capturedDeleteId, isNull);
       expect(provider.deleted, isFalse);
+    });
+
+    testWidgets('a manual account shows a Confirm no change button; a synced account does not',
+        (tester) async {
+      final manualApi = FakeAccountsApi(
+        getAccountResult: _account(connectionId: null),
+        listSnapshotsResult: [_snapshot()],
+      );
+      final manualProvider = AccountDetailProvider(accountsApi: manualApi);
+      await manualProvider.load(5);
+      final manualSubject = buildSubject(manualProvider);
+      await tester.pumpWidget(manualSubject.widget);
+      manualSubject.router.push('/accounts/5');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Confirm no change'), findsOneWidget);
+
+      final syncedApi = FakeAccountsApi(
+        getAccountResult: _account(connectionId: 1),
+        listSnapshotsResult: [_snapshot()],
+      );
+      final syncedProvider = AccountDetailProvider(accountsApi: syncedApi);
+      await syncedProvider.load(5);
+      final syncedSubject = buildSubject(syncedProvider);
+      await tester.pumpWidget(syncedSubject.widget);
+      syncedSubject.router.push('/accounts/5');
+      await tester.pumpAndSettle();
+
+      expect(find.text('Confirm no change'), findsNothing);
+    });
+
+    testWidgets('tapping Confirm no change calls the API and reloads', (tester) async {
+      final api = FakeAccountsApi(
+        getAccountResult: _account(connectionId: null),
+        listSnapshotsResult: [_snapshot(takenAt: DateTime(2026, 11, 8))],
+      );
+      final provider = AccountDetailProvider(accountsApi: api);
+      await provider.load(5);
+
+      final subject = buildSubject(provider);
+      await tester.pumpWidget(subject.widget);
+      subject.router.push('/accounts/5');
+      await tester.pumpAndSettle();
+
+      // Simulate the backend state once confirmCurrent has succeeded, so
+      // the reload the tap triggers picks up the new snapshot.
+      final newSnapshot = _snapshot(takenAt: DateTime(2026, 11, 29));
+      api.listSnapshotsResult = [newSnapshot, _snapshot(takenAt: DateTime(2026, 11, 8))];
+
+      await tester.tap(find.text('Confirm no change'));
+      await tester.pumpAndSettle();
+
+      expect(api.capturedConfirmCurrentId, 5);
+      // The newly-confirmed snapshot (dated today) is now shown as the
+      // current holdings' "As of" date — proof the screen actually
+      // reloaded rather than just calling the API.
+      expect(find.textContaining('Nov 29, 2026'), findsOneWidget);
+    });
+
+    testWidgets('a 409 confirming no change shows the message and keeps the screen open', (tester) async {
+      final api = FakeAccountsApi(
+        getAccountResult: _account(connectionId: null),
+        listSnapshotsResult: [_snapshot()],
+        confirmCurrentError: ApiException(409, 'Account is synced and cannot be confirmed manually'),
+      );
+      final provider = AccountDetailProvider(accountsApi: api);
+      await provider.load(5);
+
+      final subject = buildSubject(provider);
+      await tester.pumpWidget(subject.widget);
+      subject.router.push('/accounts/5');
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Confirm no change'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.widgetWithText(SnackBar, 'Account is synced and cannot be confirmed manually'),
+        findsOneWidget,
+      );
+      expect(find.byType(AccountDetailScreen), findsOneWidget);
     });
   });
 }

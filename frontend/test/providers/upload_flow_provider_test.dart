@@ -98,6 +98,9 @@ class FakeAccountsApi implements AccountsApiBase {
 
   @override
   Future<List<SnapshotOut>> listSnapshots(int accountId) => throw UnimplementedError();
+
+  @override
+  Future<SnapshotOut> confirmCurrent(int id) => throw UnimplementedError();
 }
 
 UploadRecord extractedRecord({int id = 1}) => UploadRecord(

@@ -115,6 +115,16 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
           const SizedBox(height: 8),
           for (final holding in latest.holdings) _buildHoldingTile(holding),
         ],
+        // Only a manual account's holdings can be confirmed unchanged — a
+        // synced account's holdings come from its connection, not a user
+        // confirmation.
+        if (account.connectionId == null) ...[
+          const SizedBox(height: 16),
+          ElevatedButton(
+            onPressed: () => _confirmNoChange(provider),
+            child: const Text('Confirm no change'),
+          ),
+        ],
         if (history.isNotEmpty) ...[
           const SizedBox(height: 24),
           const Text('History', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -180,6 +190,14 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('Could not save: ${provider.errorMessage}')),
       );
+    }
+  }
+
+  Future<void> _confirmNoChange(AccountDetailProvider provider) async {
+    await provider.confirmNoChange();
+    if (!mounted) return;
+    if (provider.errorMessage != null) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(provider.errorMessage!)));
     }
   }
 

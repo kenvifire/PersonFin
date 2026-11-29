@@ -24,6 +24,12 @@ abstract class AccountsApiBase {
 
   /// Every snapshot ever confirmed for this account, most recent first.
   Future<List<SnapshotOut>> listSnapshots(int accountId);
+
+  /// Copies the latest snapshot's holdings forward to a new snapshot dated
+  /// today, confirming nothing has changed since the last one. Throws
+  /// `ApiException(409, ...)` for a synced account (its holdings come from
+  /// its connection, not a user confirmation) or one with no snapshots yet.
+  Future<SnapshotOut> confirmCurrent(int id);
 }
 
 /// Wraps the backend's `/accounts` and `/accounts/{id}/snapshots` endpoints.
@@ -71,5 +77,11 @@ class AccountsApi implements AccountsApiBase {
     return (body as List)
         .map((entry) => SnapshotOut.fromJson(entry as Map<String, dynamic>))
         .toList();
+  }
+
+  @override
+  Future<SnapshotOut> confirmCurrent(int id) async {
+    final body = await _client.post('/accounts/$id/confirm-current');
+    return SnapshotOut.fromJson(body as Map<String, dynamic>);
   }
 }

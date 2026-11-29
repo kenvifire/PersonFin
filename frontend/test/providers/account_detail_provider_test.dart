@@ -16,9 +16,12 @@ class FakeAccountsApi implements AccountsApiBase {
   Object? listSnapshotsError;
   Object? updateAccountError;
   Object? deleteAccountError;
+  SnapshotOut? confirmCurrentResult;
+  Object? confirmCurrentError;
 
   ({int id, String? name, String? institution, String? accountType})? capturedUpdate;
   int? capturedDeleteId;
+  int? capturedConfirmCurrentId;
 
   FakeAccountsApi({
     this.getAccountResult,
@@ -27,6 +30,8 @@ class FakeAccountsApi implements AccountsApiBase {
     this.listSnapshotsError,
     this.updateAccountError,
     this.deleteAccountError,
+    this.confirmCurrentResult,
+    this.confirmCurrentError,
   });
 
   @override
@@ -60,10 +65,22 @@ class FakeAccountsApi implements AccountsApiBase {
     if (listSnapshotsError != null) throw listSnapshotsError!;
     return listSnapshotsResult;
   }
+
+  @override
+  Future<SnapshotOut> confirmCurrent(int id) async {
+    capturedConfirmCurrentId = id;
+    if (confirmCurrentError != null) throw confirmCurrentError!;
+    return confirmCurrentResult ?? _snapshot();
+  }
 }
 
-AccountSummaryLite _account({int id = 5}) =>
-    AccountSummaryLite(id: id, name: 'Brokerage', institution: 'Big Bank', accountType: 'brokerage');
+AccountSummaryLite _account({int id = 5, int? connectionId}) => AccountSummaryLite(
+      id: id,
+      name: 'Brokerage',
+      institution: 'Big Bank',
+      accountType: 'brokerage',
+      connectionId: connectionId,
+    );
 
 SnapshotOut _snapshot({DateTime? takenAt}) => SnapshotOut(
       id: 1,
@@ -166,6 +183,40 @@ void main() {
 
       expect(provider.deleted, isFalse);
       expect(provider.errorMessage, contains("can't be deleted"));
+    });
+
+    test('confirmNoChange() calls confirmCurrent then reloads the account and snapshots', () async {
+      final api = FakeAccountsApi(getAccountResult: _account(), listSnapshotsResult: [_snapshot()]);
+      final provider = AccountDetailProvider(accountsApi: api);
+      await provider.load(5);
+
+      // Simulate the backend state after confirmCurrent succeeds: a new
+      // snapshot dated today is now the most recent one.
+      final newSnapshot = _snapshot(takenAt: DateTime(2026, 11, 29));
+      api.listSnapshotsResult = [newSnapshot, _snapshot()];
+
+      await provider.confirmNoChange();
+
+      expect(api.capturedConfirmCurrentId, 5);
+      expect(provider.state, AccountDetailState.loaded);
+      expect(provider.snapshots, hasLength(2));
+      expect(provider.snapshots.first.takenAt, DateTime(2026, 11, 29));
+      expect(provider.errorMessage, isNull);
+    });
+
+    test('confirmNoChange() surfaces a 409 message and leaves snapshots untouched', () async {
+      final api = FakeAccountsApi(
+        getAccountResult: _account(),
+        listSnapshotsResult: [_snapshot()],
+        confirmCurrentError: ApiException(409, 'Account is synced and cannot be confirmed manually'),
+      );
+      final provider = AccountDetailProvider(accountsApi: api);
+      await provider.load(5);
+
+      await provider.confirmNoChange();
+
+      expect(provider.errorMessage, 'Account is synced and cannot be confirmed manually');
+      expect(provider.snapshots, hasLength(1));
     });
   });
 }

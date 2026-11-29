@@ -74,6 +74,8 @@ class AccountDetailProvider extends ChangeNotifier {
         name: name,
         institution: institution,
         accountType: accountType,
+        connectionId: account!.connectionId,
+        country: account!.country,
       );
       errorMessage = null;
       notifyListeners();
@@ -98,6 +100,22 @@ class AccountDetailProvider extends ChangeNotifier {
       errorMessage = e.statusCode == 409
           ? "This account has snapshot history and can't be deleted."
           : e.message;
+      notifyListeners();
+    }
+  }
+
+  /// Confirms a manual account's holdings haven't changed: copies the
+  /// latest snapshot forward to a new one dated today, then reloads this
+  /// account's details and snapshot history so the new snapshot shows up
+  /// immediately. On failure (a synced account, or one with no snapshots
+  /// yet — both 409s), sets [errorMessage] and leaves the screen's data
+  /// untouched.
+  Future<void> confirmNoChange() async {
+    try {
+      await _accountsApi.confirmCurrent(account!.id);
+      await load(account!.id);
+    } on ApiException catch (e) {
+      errorMessage = e.message;
       notifyListeners();
     }
   }

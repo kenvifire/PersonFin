@@ -6,11 +6,20 @@ class AccountSummaryLite {
   final String institution;
   final String accountType;
 
+  /// The bank-sync connection this account was linked from, or `null` for
+  /// a manually-tracked account. Drives whether the detail screen offers
+  /// "Confirm no change" (manual only — a synced account's holdings come
+  /// from its connection, not a user confirmation).
+  final int? connectionId;
+  final String? country;
+
   AccountSummaryLite({
     required this.id,
     required this.name,
     required this.institution,
     required this.accountType,
+    this.connectionId,
+    this.country,
   });
 
   factory AccountSummaryLite.fromJson(Map<String, dynamic> json) => AccountSummaryLite(
@@ -18,5 +27,7 @@ class AccountSummaryLite {
         name: json['name'] as String,
         institution: json['institution'] as String,
         accountType: json['account_type'] as String,
+        connectionId: json['connection_id'] as int?,
+        country: json['country'] as String?,
       );
 }
