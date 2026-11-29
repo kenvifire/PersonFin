@@ -47,11 +47,35 @@ def test_fetch_balances_parses_accounts():
         })
 
     provider = SimpleFINProvider(_client_with(handler))
-    balances = provider.fetch_balances("https://user:pass@bridge.simplefin.org/simplefin")
+    balances, errors = provider.fetch_balances("https://user:pass@bridge.simplefin.org/simplefin")
 
     assert balances == [
         ExternalBalance(external_account_id="acc-1", name="Chequing", currency="CAD", balance=1234.56, balance_date=date.fromtimestamp(1700000000)),
     ]
+    assert errors == []
+
+
+def test_fetch_balances_surfaces_errlist_entries_as_readable_strings():
+    """SimpleFIN's `errlist` reports problems that aren't tied to one
+    specific balance (e.g. one linked institution needing re-auth) —
+    these must never be silently dropped, even when every account in
+    `accounts` parses fine."""
+
+    def handler(request):
+        return httpx.Response(200, json={
+            "accounts": [
+                {"id": "acc-1", "name": "Chequing", "currency": "CAD", "balance": "100.00", "balance-date": 1700000000},
+            ],
+            "errlist": [
+                {"code": "bad-creds", "msg": "Re-authentication required for Example Bank"},
+            ],
+        })
+
+    provider = SimpleFINProvider(_client_with(handler))
+    balances, errors = provider.fetch_balances("https://user:pass@bridge.simplefin.org/simplefin")
+
+    assert len(balances) == 1
+    assert errors == ["bad-creds: Re-authentication required for Example Bank"]
 
 
 def test_fetch_balances_raises_auth_error_on_403():

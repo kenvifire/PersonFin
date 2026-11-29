@@ -254,3 +254,72 @@ def test_confirm_current_rejects_an_account_with_no_snapshots(client, auth_heade
     response = client.post(f"/accounts/{created['id']}/confirm-current", headers=headers)
 
     assert response.status_code == 409
+
+
+def test_confirm_current_rejects_an_account_already_confirmed_today(client, auth_header_for):
+    """The latest snapshot's `taken_at` already being today (whether from
+    an earlier `confirm-current` call today, a same-day upload, or
+    somehow a future date) means there's nothing to confirm forward —
+    "nothing changed since today" isn't a meaningful statement to make
+    twice in one day."""
+    headers = auth_header_for("alreadytoday@example.com")
+    created = client.post(
+        "/accounts", json={"name": "RBC", "institution": "RBC", "account_type": "cash"}, headers=headers
+    ).json()
+    today_snapshot = {
+        "taken_at": str(date.today()),
+        "holdings": [
+            {"label": "Cash", "asset_class": "cash", "quantity": None, "value": 100.0, "currency": "USD", "country": "CA"}
+        ],
+    }
+    assert client.post(
+        f"/accounts/{created['id']}/snapshots", json=today_snapshot, headers=headers
+    ).status_code == 201
+
+    response = client.post(f"/accounts/{created['id']}/confirm-current", headers=headers)
+
+    assert response.status_code == 409
+
+
+def test_confirm_current_tiebreaks_same_taken_at_snapshots_by_created_at(client, auth_header_for, db_session):
+    """Two snapshots dated the same day must resolve "latest" by
+    `created_at` (and `id` after that) — the exact tiebreak convention
+    `services/dashboard.py`'s `_snapshot_order_key` already uses — not by
+    whichever an unordered query happens to return first."""
+    from datetime import datetime, timedelta
+
+    from app.models import Holding, Snapshot
+
+    headers = auth_header_for("tiebreak@example.com")
+    account_id = client.post(
+        "/accounts", json={"name": "RBC", "institution": "RBC", "account_type": "cash"}, headers=headers
+    ).json()["id"]
+
+    same_day = date.today() - timedelta(days=1)
+    earlier = Snapshot(account_id=account_id, taken_at=same_day, created_at=datetime(2026, 1, 1, 9, 0, 0))
+    db_session.add(earlier)
+    db_session.flush()
+    db_session.add(
+        Holding(
+            snapshot_id=earlier.id, label="Earlier", asset_class="cash", quantity=None,
+            value=100.0, currency="USD", country="CA", value_usd=100.0, fx_rate_to_usd=1.0,
+        )
+    )
+    later = Snapshot(account_id=account_id, taken_at=same_day, created_at=datetime(2026, 1, 1, 15, 0, 0))
+    db_session.add(later)
+    db_session.flush()
+    db_session.add(
+        Holding(
+            snapshot_id=later.id, label="Later", asset_class="cash", quantity=None,
+            value=999.0, currency="USD", country="CA", value_usd=999.0, fx_rate_to_usd=1.0,
+        )
+    )
+    db_session.commit()
+
+    response = client.post(f"/accounts/{account_id}/confirm-current", headers=headers)
+
+    assert response.status_code == 201
+    body = response.json()
+    assert len(body["holdings"]) == 1
+    assert body["holdings"][0]["label"] == "Later"
+    assert body["holdings"][0]["value"] == 999.0

@@ -66,7 +66,12 @@ def create_connection(
     # `fetch_balances` failure right after a successful claim must not leave
     # a dangling `Connection` row with no accounts and no way for the user
     # to retry discovery or delete it.
-    balances = provider.fetch_balances(access_url)
+    #
+    # `errlist` errors aren't surfaced here — there's no `Connection` row
+    # yet to record them on, and this call is just discovery (nothing is
+    # linked/synced yet); they'll be picked up on the first real sync
+    # (`sync_connection`) once the user links an account.
+    balances, _errlist_errors = provider.fetch_balances(access_url)
 
     connection = Connection(
         user_id=current_user.id,
@@ -98,21 +103,50 @@ def link_accounts(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[Account]:
+    """Creates one `Account` per selection — except when the user is
+    effectively *reconnecting* a bank they already linked before (e.g.
+    after a broken connection): if an `Account` already exists for this
+    user with the same `external_account_id`, it's re-pointed at this new
+    `connection_id` instead of creating a second row for the same real
+    external account. Without this, reconnecting would duplicate the
+    account and double-count its balance in net worth — and the old,
+    now-orphaned row can't be cleaned up afterwards (it has snapshot
+    history, so `DELETE /accounts/{id}` 409s).
+
+    A full connection-delete/reconnect UX (letting the user explicitly
+    retire a broken connection) is out of scope here — this is the
+    minimum fix: never silently duplicate.
+    """
     connection = _get_owned_connection_or_404(connection_id, current_user, db)
 
-    accounts = [
-        Account(
-            user_id=current_user.id,
-            connection_id=connection.id,
-            name=selection.name,
-            institution=selection.institution,
-            account_type=selection.account_type,
-            external_account_id=selection.external_account_id,
-            country=selection.country,
+    existing_by_external_id = {
+        account.external_account_id: account
+        for account in db.query(Account)
+        .filter(
+            Account.user_id == current_user.id,
+            Account.external_account_id.in_([selection.external_account_id for selection in payload]),
         )
-        for selection in payload
-    ]
-    db.add_all(accounts)
+        .all()
+    }
+
+    accounts: list[Account] = []
+    for selection in payload:
+        existing = existing_by_external_id.get(selection.external_account_id)
+        if existing is not None:
+            existing.connection_id = connection.id
+            accounts.append(existing)
+        else:
+            account = Account(
+                user_id=current_user.id,
+                connection_id=connection.id,
+                name=selection.name,
+                institution=selection.institution,
+                account_type=selection.account_type,
+                external_account_id=selection.external_account_id,
+                country=selection.country,
+            )
+            db.add(account)
+            accounts.append(account)
     db.commit()
     for account in accounts:
         db.refresh(account)

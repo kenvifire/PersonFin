@@ -223,3 +223,157 @@ def test_sync_connection_records_the_error_and_does_not_raise_on_corrupt_stored_
 
     db_session.refresh(connection)
     assert connection.last_sync_error is not None
+
+
+def test_sync_connection_surfaces_errlist_entries_even_when_balances_parse_fine(db_session):
+    """SimpleFIN's `errlist` (e.g. one linked institution needing re-auth)
+    is a connection-level problem independent of whether every balance in
+    this response happened to parse and sync fine — it must never be
+    silently dropped just because `balances` succeeded."""
+    from app.services.sync_runner import sync_connection
+
+    user = _make_user(db_session)
+    connection = _make_connection(db_session, user)
+    account = _make_account(db_session, user, connection, external_account_id="acc-1")
+
+    provider = FakeBankSyncProvider(
+        balances=[
+            ExternalBalance(
+                external_account_id="acc-1",
+                name="Chequing",
+                currency="CAD",
+                balance=500.0,
+                balance_date=date.today(),
+            )
+        ],
+        errlist_errors=["bad-creds: Re-authentication required for Example Bank"],
+    )
+    fx_provider = FakeFXRateProvider()
+
+    sync_connection(db_session, connection, provider, fx_provider)
+
+    db_session.refresh(connection)
+    # The balance that *did* parse fine still synced.
+    assert db_session.query(Snapshot).filter(Snapshot.account_id == account.id).count() == 1
+    assert connection.last_sync_error is not None
+    assert "Re-authentication required for Example Bank" in connection.last_sync_error
+
+
+def test_sync_connection_treats_a_stale_balance_as_an_error_and_skips_the_snapshot(db_session):
+    """A balance dated more than a couple of days ago must not be written
+    into a snapshot dated *today* — that would silently mask a connected
+    account having actually gone stale (e.g. a provider-side refresh
+    quietly failing) behind what looks like a fresh, current value."""
+    from datetime import timedelta
+
+    from app.services.sync_runner import sync_connection
+
+    user = _make_user(db_session)
+    connection = _make_connection(db_session, user)
+    account = _make_account(db_session, user, connection, external_account_id="acc-1")
+
+    stale_date = date.today() - timedelta(days=5)
+    provider = FakeBankSyncProvider(
+        balances=[
+            ExternalBalance(
+                external_account_id="acc-1",
+                name="Chequing",
+                currency="CAD",
+                balance=500.0,
+                balance_date=stale_date,
+            )
+        ]
+    )
+    fx_provider = FakeFXRateProvider()
+
+    sync_connection(db_session, connection, provider, fx_provider)
+
+    db_session.refresh(connection)
+    assert db_session.query(Snapshot).filter(Snapshot.account_id == account.id).count() == 0
+    assert connection.last_sync_error is not None
+    assert "5 days old" in connection.last_sync_error
+
+
+def test_sync_connection_allows_a_balance_dated_within_the_staleness_window(db_session):
+    """A balance from a couple of days ago (not stale yet) must still
+    sync normally — the staleness guard shouldn't be so aggressive it
+    rejects completely ordinary provider-refresh lag."""
+    from datetime import timedelta
+
+    from app.services.sync_runner import sync_connection
+
+    user = _make_user(db_session)
+    connection = _make_connection(db_session, user)
+    account = _make_account(db_session, user, connection, external_account_id="acc-1")
+
+    provider = FakeBankSyncProvider(
+        balances=[
+            ExternalBalance(
+                external_account_id="acc-1",
+                name="Chequing",
+                currency="CAD",
+                balance=500.0,
+                balance_date=date.today() - timedelta(days=2),
+            )
+        ]
+    )
+    fx_provider = FakeFXRateProvider()
+
+    sync_connection(db_session, connection, provider, fx_provider)
+
+    db_session.refresh(connection)
+    assert db_session.query(Snapshot).filter(Snapshot.account_id == account.id).count() == 1
+    assert connection.last_sync_error is None
+
+
+def test_sync_connection_records_a_readable_message_for_a_negative_balance_and_continues(db_session):
+    """SimpleFIN reports liability balances (credit cards, lines of
+    credit) as negative, which `HoldingIn.value`'s `ge=0` constraint
+    rejects. The resulting `last_sync_error` must be a short, specific,
+    human-readable message — never the raw multi-line pydantic
+    `ValidationError` dump — and the failure must stay isolated to that
+    one account: another account on the same connection still syncs."""
+    from app.services.sync_runner import sync_connection
+
+    user = _make_user(db_session)
+    connection = _make_connection(db_session, user)
+    liability_account = _make_account(
+        db_session, user, connection, external_account_id="acc-cc", name="Visa Card"
+    )
+    good_account = _make_account(
+        db_session, user, connection, external_account_id="acc-good", name="Chequing"
+    )
+
+    provider = FakeBankSyncProvider(
+        balances=[
+            ExternalBalance(
+                external_account_id="acc-cc",
+                name="Visa Card",
+                currency="CAD",
+                balance=-543.21,
+                balance_date=date.today(),
+            ),
+            ExternalBalance(
+                external_account_id="acc-good",
+                name="Chequing",
+                currency="CAD",
+                balance=1000.0,
+                balance_date=date.today(),
+            ),
+        ]
+    )
+    fx_provider = FakeFXRateProvider()
+
+    sync_connection(db_session, connection, provider, fx_provider)
+
+    db_session.refresh(connection)
+    assert db_session.query(Snapshot).filter(Snapshot.account_id == liability_account.id).count() == 0
+    assert db_session.query(Snapshot).filter(Snapshot.account_id == good_account.id).count() == 1
+
+    assert connection.last_sync_error is not None
+    assert connection.last_sync_error == (
+        "Visa Card: balance is negative (liability accounts aren't supported yet)"
+    )
+    # Never the raw pydantic dump.
+    assert "validation error" not in connection.last_sync_error.lower()
+    assert "ge=0" not in connection.last_sync_error

@@ -41,16 +41,20 @@ def test_post_connections_claims_and_lists_discovered_accounts(client, auth_head
     ]
 
 
-def test_post_connections_surfaces_claim_failure_as_401(client, auth_header_for):
-    """A `BankSyncError` with category="auth" (bad/reused setup token)
-    is surfaced as 401, the same status this codebase already uses for
-    `InvalidGoogleToken` (see `app/routers/auth.py`)."""
+def test_post_connections_surfaces_claim_failure_as_422_not_401(client, auth_header_for):
+    """A `BankSyncError` with category="auth" (bad/reused setup token) must
+    NOT be surfaced as 401: the frontend's `ApiClient` treats every 401 as
+    an expired PersonFin session and signs the user out entirely, which
+    would wrongly sign a user out over an unrelated "this bank setup
+    token was already used" error. It's surfaced as 422 instead, with a
+    specific, actionable message."""
     headers = auth_header_for("claimfail@example.com")
     _use_bank_sync_provider(FakeBankSyncProvider(claim_error="setup token already used"))
 
     response = client.post("/connections", json={"setup_token": "anything"}, headers=headers)
 
-    assert response.status_code == 401
+    assert response.status_code == 422
+    assert "invalid or have expired" in response.json()["detail"]
 
 
 def test_post_connections_surfaces_fetch_balances_failure_as_503(client, auth_header_for):
@@ -111,6 +115,62 @@ def test_link_accounts_creates_account_rows_with_connection_fields(client, auth_
     assert account.connection_id == connection_id
     assert account.external_account_id == "acc-1"
     assert account.country == "CA"
+
+
+def test_link_accounts_reconnecting_the_same_external_account_repoints_instead_of_duplicating(
+    client, auth_header_for, db_session
+):
+    """Linking the same `external_account_id` via a second connection (the
+    "reconnect after a broken connection" flow) must re-point the
+    existing `Account` row at the new connection, not create a second
+    row for the same real external account — a duplicate would
+    double-count that account's balance in net worth."""
+    headers = auth_header_for("reconnect@example.com")
+
+    claimed_a = _claim_connection(client, headers)
+    connection_a_id = claimed_a["connection_id"]
+    first_link = client.post(
+        f"/connections/{connection_a_id}/link-accounts",
+        json=[
+            {
+                "external_account_id": "acc-1",
+                "name": "Chequing",
+                "institution": "Big Bank",
+                "account_type": "cash",
+                "country": "CA",
+            }
+        ],
+        headers=headers,
+    ).json()
+    account_id = first_link[0]["id"]
+
+    claimed_b = _claim_connection(client, headers)
+    connection_b_id = claimed_b["connection_id"]
+    second_link = client.post(
+        f"/connections/{connection_b_id}/link-accounts",
+        json=[
+            {
+                "external_account_id": "acc-1",
+                "name": "Chequing (reconnected)",
+                "institution": "Big Bank",
+                "account_type": "cash",
+                "country": "CA",
+            }
+        ],
+        headers=headers,
+    )
+
+    assert second_link.status_code == 200
+    body = second_link.json()
+    assert len(body) == 1
+    assert body[0]["id"] == account_id
+
+    accounts = (
+        db_session.query(Account).filter(Account.external_account_id == "acc-1").all()
+    )
+    assert len(accounts) == 1
+    assert accounts[0].id == account_id
+    assert accounts[0].connection_id == connection_b_id
 
 
 def test_link_accounts_404s_for_connection_not_owned_by_user(client, auth_header_for):

@@ -129,11 +129,13 @@ class FakeBankSyncProvider:
         balances: list[ExternalBalance] | None = None,
         claim_error: str | None = None,
         fetch_error: str | None = None,
+        errlist_errors: list[str] | None = None,
     ):
         self.access_url = access_url
         self.balances = balances or []
         self.claim_error = claim_error
         self.fetch_error = fetch_error
+        self.errlist_errors = errlist_errors or []
 
     def claim(self, setup_token):
         if self.claim_error:
@@ -143,7 +145,7 @@ class FakeBankSyncProvider:
     def fetch_balances(self, credential):
         if self.fetch_error:
             raise BankSyncError(self.fetch_error, category="transport")
-        return self.balances
+        return self.balances, self.errlist_errors
 
 
 # A single in-memory SQLite engine, shared via StaticPool so every connection

@@ -53,16 +53,25 @@ async def bank_sync_error_handler(request: Request, exc: BankSyncError) -> JSONR
     """Status mapping decision (not pinned by the design doc, so documented
     here): `category == "auth"` means the setup token or stored access
     credential was rejected by the provider — a client-fixable problem,
-    so it's surfaced as 401, the same status this codebase already uses
-    for `InvalidGoogleToken` (see `app/routers/auth.py`). Every other
-    category (rate limiting, bad status, transport error, malformed
-    response) is a transient upstream dependency failure, same treatment
-    as `FXRateUnavailable` -> 503.
+    but NOT the same kind of "unauthorized" as `InvalidGoogleToken` (see
+    `app/routers/auth.py`). That 401 means "your PersonFin session is
+    invalid," and `ApiClient._send` treats *every* 401 as exactly that:
+    it signs the user out of the whole app. A rejected bank setup token
+    has nothing to do with the PersonFin session, so it's surfaced as
+    422 instead, with a message that tells the user what's actually
+    wrong. Every other category (rate limiting, bad status, transport
+    error, malformed response) is a transient upstream dependency
+    failure, same treatment as `FXRateUnavailable` -> 503.
     """
     if exc.category == "auth":
         return JSONResponse(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            content={"detail": "Bank connection credential was rejected"},
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            content={
+                "detail": (
+                    "This bank connection's credentials are invalid or have "
+                    "expired — try connecting again."
+                )
+            },
         )
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

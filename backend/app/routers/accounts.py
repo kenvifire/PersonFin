@@ -87,16 +87,27 @@ def confirm_current(
             detail="Synced accounts cannot be manually confirmed",
         )
 
+    # Deterministic tiebreak for "which snapshot is latest," matching the
+    # exact convention `services/dashboard.py`'s `_snapshot_order_key`
+    # already uses for the same ambiguity (same-`taken_at` rows): order by
+    # `taken_at`, then `created_at`, then `id`, all descending, so two
+    # same-day snapshots never resolve to whichever happened to be
+    # returned first by an otherwise-unordered tie.
     latest = (
         db.query(Snapshot)
         .filter(Snapshot.account_id == account.id)
-        .order_by(Snapshot.taken_at.desc())
+        .order_by(Snapshot.taken_at.desc(), Snapshot.created_at.desc(), Snapshot.id.desc())
         .first()
     )
     if latest is None:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Account has no snapshot to confirm forward",
+        )
+    if latest.taken_at >= date.today():
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Account is already current as of today",
         )
 
     new_snapshot = Snapshot(account_id=account.id, taken_at=date.today())

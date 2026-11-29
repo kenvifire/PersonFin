@@ -53,9 +53,12 @@ class BankSyncProvider(Protocol):
         credential (SimpleFIN's access URL, with Basic Auth embedded)."""
         ...
 
-    def fetch_balances(self, credential: str) -> list[ExternalBalance]:
+    def fetch_balances(self, credential: str) -> tuple[list[ExternalBalance], list[str]]:
         """Fetches current balances for every account visible to the
-        given access credential."""
+        given access credential, plus any provider-reported, per-item
+        errors (SimpleFIN's `errlist` — e.g. one linked institution
+        needing re-auth while the rest of the bridge is fine) that apply
+        to this fetch as a whole rather than to one specific balance."""
         ...
 
 
@@ -89,7 +92,7 @@ class SimpleFINProvider:
             )
         return response.text.strip()
 
-    def fetch_balances(self, credential: str) -> list[ExternalBalance]:
+    def fetch_balances(self, credential: str) -> tuple[list[ExternalBalance], list[str]]:
         parts = urlsplit(credential)
         host = parts.hostname or ""
         if parts.port:
@@ -123,7 +126,7 @@ class SimpleFINProvider:
             raise BankSyncError("Accounts response was missing 'accounts'", category="invalid_response")
 
         try:
-            return [
+            balances = [
                 ExternalBalance(
                     external_account_id=account["id"],
                     name=account["name"],
@@ -137,6 +140,17 @@ class SimpleFINProvider:
             raise BankSyncError(
                 f"Accounts response had a malformed account entry: {exc}", category="invalid_response"
             ) from exc
+
+        # `errlist` carries provider-reported problems that aren't tied to
+        # one specific balance in `accounts` above (e.g. one linked
+        # institution needing re-auth while the rest of the bridge is
+        # fine) — never silently dropped, so the caller can surface it
+        # even when every account in `accounts` parsed fine.
+        errors = [
+            f"{entry['code']}: {entry['msg']}" for entry in body.get("errlist") or [] if entry
+        ]
+
+        return balances, errors
 
 
 def get_bank_sync_provider() -> Generator[BankSyncProvider, None, None]:
