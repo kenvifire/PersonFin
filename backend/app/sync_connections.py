@@ -35,13 +35,31 @@ def main() -> None:
 
         connections = db.query(Connection).order_by(Connection.id).all()
         for connection in connections:
+            # Captured before calling `sync_connection`, not read from
+            # `connection` afterwards: if the call below fails via a
+            # failed flush/commit, SQLAlchemy expires this instance's
+            # attributes as part of marking the transaction for rollback,
+            # and reading `connection.id` after that would itself trigger
+            # a reload query on the now-rollback-only session, raising
+            # `PendingRollbackError` from inside this `except` block.
+            connection_id = connection.id
             try:
                 sync_connection(db, connection, provider, fx_provider)
             except Exception:
                 logger.exception(
                     "Unexpected error syncing connection %s; continuing with the rest of the run",
-                    connection.id,
+                    connection_id,
                 )
+                # An exception that escapes `sync_connection` (it only
+                # narrowly catches BankSyncError/InvalidToken around the
+                # fetch step and ValidationError/FXRateUnavailable around
+                # per-account snapshot creation) may have left the shared
+                # Session in SQLAlchemy's "pending rollback" state — e.g.
+                # a failed flush/commit. Without rolling back here, every
+                # subsequent `sync_connection` call on this same session
+                # would immediately raise `PendingRollbackError`, silently
+                # failing every connection processed after this one.
+                db.rollback()
     finally:
         client.close()
         db.close()
