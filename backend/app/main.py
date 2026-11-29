@@ -7,11 +7,13 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.routers import accounts, auth, dashboard, insights, snapshots, targets, todos, uploads
+from app.routers import accounts, auth, connections, dashboard, insights, snapshots, targets, todos, uploads
+from app.services.bank_sync import BankSyncError
 from app.services.fx import FXRateUnavailable
 from app.services.image_storage import UnsupportedUploadError
 
 FX_UNAVAILABLE_DETAIL = "Exchange rate temporarily unavailable, try again shortly"
+BANK_SYNC_UNAVAILABLE_DETAIL = "Bank connection temporarily unavailable, try again shortly"
 
 app = FastAPI(title="PersonFin")
 
@@ -27,6 +29,7 @@ app.add_middleware(
 
 app.include_router(auth.router)
 app.include_router(accounts.router)
+app.include_router(connections.router)
 app.include_router(snapshots.router)
 app.include_router(dashboard.router)
 app.include_router(targets.router)
@@ -42,6 +45,28 @@ async def fx_rate_unavailable_handler(request: Request, exc: FXRateUnavailable) 
     return JSONResponse(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         content={"detail": FX_UNAVAILABLE_DETAIL},
+    )
+
+
+@app.exception_handler(BankSyncError)
+async def bank_sync_error_handler(request: Request, exc: BankSyncError) -> JSONResponse:
+    """Status mapping decision (not pinned by the design doc, so documented
+    here): `category == "auth"` means the setup token or stored access
+    credential was rejected by the provider — a client-fixable problem,
+    so it's surfaced as 401, the same status this codebase already uses
+    for `InvalidGoogleToken` (see `app/routers/auth.py`). Every other
+    category (rate limiting, bad status, transport error, malformed
+    response) is a transient upstream dependency failure, same treatment
+    as `FXRateUnavailable` -> 503.
+    """
+    if exc.category == "auth":
+        return JSONResponse(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            content={"detail": "Bank connection credential was rejected"},
+        )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={"detail": BANK_SYNC_UNAVAILABLE_DETAIL},
     )
 
 

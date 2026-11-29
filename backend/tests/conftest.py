@@ -31,6 +31,7 @@ from app.schemas.extraction import ExtractionResult  # noqa: E402
 from app.schemas.insights import InsightsNarrative  # noqa: E402
 from app.schemas.projection import ProjectionNarrative, ProjectionPathPoint  # noqa: E402
 from app.services import image_storage  # noqa: E402
+from app.services.bank_sync import BankSyncError, ExternalBalance, get_bank_sync_provider  # noqa: E402
 from app.services.fx import FXRateUnavailable, get_fx_provider  # noqa: E402
 from app.services.insights import InsightGenerationFailed, get_insight_generator  # noqa: E402
 from app.services.projections import ProjectionFailed, get_projection_generator  # noqa: E402
@@ -118,6 +119,33 @@ class FakeProjectionGenerator:
         raise ProjectionFailed(self.error)
 
 
+class FakeBankSyncProvider:
+    """A `BankSyncProvider` that returns fixed results or raises
+    `BankSyncError`, so tests never hit the real SimpleFIN API."""
+
+    def __init__(
+        self,
+        access_url: str = "https://user:pass@example.com/simplefin",
+        balances: list[ExternalBalance] | None = None,
+        claim_error: str | None = None,
+        fetch_error: str | None = None,
+    ):
+        self.access_url = access_url
+        self.balances = balances or []
+        self.claim_error = claim_error
+        self.fetch_error = fetch_error
+
+    def claim(self, setup_token):
+        if self.claim_error:
+            raise BankSyncError(self.claim_error, category="auth")
+        return self.access_url
+
+    def fetch_balances(self, credential):
+        if self.fetch_error:
+            raise BankSyncError(self.fetch_error, category="transport")
+        return self.balances
+
+
 # A single in-memory SQLite engine, shared via StaticPool so every connection
 # checked out during a test sees the same database.
 test_engine = create_engine(
@@ -165,6 +193,7 @@ def client(db_session, upload_base_dir):
 
     app.dependency_overrides[get_db] = override_get_db
     app.dependency_overrides[get_fx_provider] = lambda: FakeFXRateProvider()
+    app.dependency_overrides[get_bank_sync_provider] = lambda: FakeBankSyncProvider()
     app.dependency_overrides[get_vision_extractor] = lambda: FakeVisionExtractor(result=ExtractionResult())
     app.dependency_overrides[get_insight_generator] = lambda: FakeInsightGenerator(
         result=InsightsNarrative(summary="Stub insight narrative.", action_items=[])
