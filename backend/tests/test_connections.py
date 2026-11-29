@@ -159,3 +159,39 @@ def test_get_connections_scoped_to_user(client, auth_header_for):
 
     assert len(client.get("/connections", headers=headers_a).json()) == 1
     assert client.get("/connections", headers=headers_b).json() == []
+
+
+def test_post_sync_returns_200_with_populated_sync_fields(client, auth_header_for):
+    headers = auth_header_for("sync@example.com")
+    claimed = _claim_connection(client, headers)
+    connection_id = claimed["connection_id"]
+    client.post(
+        f"/connections/{connection_id}/link-accounts",
+        json=[
+            {
+                "external_account_id": "acc-1",
+                "name": "Chequing",
+                "institution": "Big Bank",
+                "account_type": "cash",
+                "country": "CA",
+            }
+        ],
+        headers=headers,
+    )
+
+    response = client.post(f"/connections/{connection_id}/sync", headers=headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["last_synced_at"] is not None
+    assert body["last_sync_error"] is None
+
+
+def test_post_sync_404s_for_connection_not_owned_by_user(client, auth_header_for):
+    headers_owner = auth_header_for("syncowner@example.com")
+    headers_intruder = auth_header_for("syncintruder@example.com")
+    claimed = _claim_connection(client, headers_owner)
+
+    response = client.post(f"/connections/{claimed['connection_id']}/sync", headers=headers_intruder)
+
+    assert response.status_code == 404

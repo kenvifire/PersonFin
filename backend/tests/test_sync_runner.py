@@ -2,7 +2,7 @@ from datetime import date
 
 from app.crypto import encrypt_token
 from app.models import Account, Connection, Holding, Snapshot, User
-from app.services.bank_sync import BankSyncError, ExternalBalance
+from app.services.bank_sync import ExternalBalance
 from tests.conftest import FakeBankSyncProvider, FakeFXRateProvider
 
 
@@ -194,3 +194,32 @@ def test_sync_connection_records_a_per_account_error_for_an_unsupported_currency
 
     assert connection.last_sync_error is not None
     assert "GBP" in connection.last_sync_error
+
+
+def test_sync_connection_records_the_error_and_does_not_raise_on_corrupt_stored_credential(db_session):
+    """A corrupt/undecryptable `access_token_encrypted` (e.g. tampered
+    ciphertext, or ciphertext encrypted under a since-rotated key) must
+    be treated exactly like a `BankSyncError` from the provider: recorded
+    on `last_sync_error`, never raised. Otherwise one connection with a
+    bad stored credential would abort an entire sync run (Task 5's daily
+    loop runs over every connection in one process)."""
+    from app.services.sync_runner import sync_connection
+
+    user = _make_user(db_session)
+    connection = Connection(
+        user_id=user.id,
+        provider="simplefin",
+        access_token_encrypted="not-a-valid-fernet-token",
+    )
+    db_session.add(connection)
+    db_session.commit()
+    db_session.refresh(connection)
+    _make_account(db_session, user, connection)
+
+    provider = FakeBankSyncProvider()
+    fx_provider = FakeFXRateProvider()
+
+    sync_connection(db_session, connection, provider, fx_provider)
+
+    db_session.refresh(connection)
+    assert connection.last_sync_error is not None

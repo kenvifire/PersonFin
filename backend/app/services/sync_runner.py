@@ -17,6 +17,7 @@ locking logic.
 
 from datetime import date, datetime, timezone
 
+from cryptography.fernet import InvalidToken
 from pydantic import ValidationError
 from sqlalchemy.orm import Session
 
@@ -37,8 +38,15 @@ def sync_connection(
     try:
         credential = decrypt_token(connection.access_token_encrypted)
         balances = provider.fetch_balances(credential)
-    except BankSyncError as exc:
-        connection.last_sync_error = str(exc)
+    except (BankSyncError, InvalidToken) as exc:
+        # `InvalidToken` (raised by `Fernet.decrypt` for any corrupt,
+        # tampered, or otherwise undecryptable ciphertext — see
+        # `cryptography.fernet`) must be caught right alongside
+        # `BankSyncError`: a broken stored credential is just as much a
+        # per-connection failure as a rejected one, and must never let
+        # one bad connection abort the rest of a sync run.
+        message = str(exc) or "stored access credential could not be decrypted"
+        connection.last_sync_error = message
         db.commit()
         return
 
