@@ -1,3 +1,4 @@
+import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
@@ -5,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import 'package:personfin/api/api_client.dart';
+import 'package:personfin/api/dashboard_api.dart';
 import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/models/drift_flag.dart';
 import 'package:personfin/providers/dashboard_provider.dart';
@@ -12,11 +14,35 @@ import 'package:personfin/screens/dashboard_screen.dart';
 import 'package:personfin/services/document_picker_service.dart';
 import 'package:personfin/services/image_picker_service.dart';
 import 'package:personfin/widgets/drift_alert_banner.dart';
+import 'package:personfin/widgets/group_summary_tiles.dart';
 import 'package:personfin/widgets/grouped_trend_chart.dart';
 import 'package:personfin/widgets/net_worth_hero.dart';
 import 'package:personfin/widgets/trend_sparkline.dart';
 
 import '../fakes.dart';
+
+/// Fake [DashboardApiBase] whose `getTrend` result depends on the
+/// requested `groupBy`, looked up from [trendsByGroupBy] — unlike
+/// [FakeDashboardApi], which always returns the same fixed trend
+/// regardless of `groupBy`. The two tests below switch tabs and need to
+/// see a genuinely different, realistic series set per tab (per-account
+/// series only under `'account'`, per-asset-class series only under
+/// `'asset_class'`), so the real screen's groupBy-driven re-render is
+/// actually exercised rather than coincidentally looking the same
+/// everywhere.
+class _GroupBySensitiveDashboardApi implements DashboardApiBase {
+  final DashboardData data;
+  final Map<String, GroupedTrend> trendsByGroupBy;
+
+  _GroupBySensitiveDashboardApi({required this.data, required this.trendsByGroupBy});
+
+  @override
+  Future<DashboardData> getDashboard(String currency) async => data;
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async =>
+      trendsByGroupBy[groupBy] ?? GroupedTrend(series: []);
+}
 
 /// Wraps [DashboardScreen] in the provider it reads and a minimal GoRouter
 /// so taps that call `context.go`/`context.push` (the drift banner, the
@@ -449,6 +475,157 @@ void main() {
 
       expect(provider.state, LoadState.loaded);
       expect(find.text('Trend temporarily unavailable'), findsOneWidget);
+    });
+
+    testWidgets('stat tiles are hidden on the Total tab but shown on By Account',
+        (tester) async {
+      final dashboardData = DashboardData(
+        netWorth: 1000.0,
+        currency: 'CAD',
+        byAssetClass: {'Equity': 400.0, 'Cash': 600.0},
+        byCountry: {'Canada': 1000.0},
+        accounts: [
+          AccountSummary(accountId: 1, name: 'Bank', asOf: null, value: 600.0),
+          AccountSummary(accountId: 2, name: 'Broker', asOf: null, value: 400.0),
+        ],
+        trend: [TrendPoint(takenAt: DateTime(2026, 1, 1), netWorth: 1000.0)],
+      );
+      final dashboardApi = _GroupBySensitiveDashboardApi(
+        data: dashboardData,
+        trendsByGroupBy: {
+          'none': GroupedTrend(series: [
+            TrendSeries(key: 'Total', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 1000.0),
+            ]),
+          ]),
+          'account': GroupedTrend(series: [
+            TrendSeries(key: 'Bank', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 600.0),
+            ]),
+            TrendSeries(key: 'Broker', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 400.0),
+            ]),
+          ]),
+        },
+      );
+      final targetsApi = FakeTargetsApi(fixedDrift: []);
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: targetsApi);
+      await provider.load();
+
+      await tester.pumpWidget(buildSubject(provider).widget);
+      await tester.pumpAndSettle();
+
+      // Total tab: the screen omits GroupSummaryTiles entirely while
+      // groupBy == 'none' (one series there would just duplicate the
+      // net-worth hero), so it must not be in the tree at all — not just
+      // present-but-empty.
+      expect(find.byType(GroupSummaryTiles), findsNothing);
+
+      await tester.tap(find.text('By Account'));
+      await tester.pumpAndSettle();
+
+      expect(find.byType(GroupSummaryTiles), findsOneWidget);
+      // Scoped to GroupSummaryTiles: both account names also appear in the
+      // always-visible account breakdown list further down the screen.
+      expect(
+        find.descendant(of: find.byType(GroupSummaryTiles), matching: find.text('Bank')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: find.byType(GroupSummaryTiles), matching: find.text('Broker')),
+        findsOneWidget,
+      );
+    });
+
+    // Review Focus (Task 4): nothing previously tested the
+    // `key: ValueKey(provider.groupBy)` fix on GroupedTrendChart end to
+    // end — only the chart widget in isolation. This drives the real
+    // DashboardScreen through two tab switches and checks the rendered
+    // LineChart's bar count directly, so it would fail if the key were
+    // removed (or keyed on the wrong field): without it, the
+    // `_GroupedTrendChartState` (and its `_hiddenKeys`) would survive the
+    // trip through "By Asset Class" and back, leaving "Bank" hidden.
+    testWidgets(
+        'hiding a series in the legend under one tab does not carry over after switching tabs',
+        (tester) async {
+      final dashboardData = DashboardData(
+        netWorth: 1000.0,
+        currency: 'CAD',
+        byAssetClass: {'Equity': 400.0, 'Cash': 600.0},
+        byCountry: {'Canada': 1000.0},
+        accounts: [
+          AccountSummary(accountId: 1, name: 'Bank', asOf: null, value: 600.0),
+          AccountSummary(accountId: 2, name: 'Broker', asOf: null, value: 400.0),
+        ],
+        trend: [TrendPoint(takenAt: DateTime(2026, 1, 1), netWorth: 1000.0)],
+      );
+      final dashboardApi = _GroupBySensitiveDashboardApi(
+        data: dashboardData,
+        trendsByGroupBy: {
+          'none': GroupedTrend(series: [
+            TrendSeries(key: 'Total', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 1000.0),
+            ]),
+          ]),
+          'account': GroupedTrend(series: [
+            TrendSeries(key: 'Bank', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 600.0),
+            ]),
+            TrendSeries(key: 'Broker', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 400.0),
+            ]),
+          ]),
+          'asset_class': GroupedTrend(series: [
+            TrendSeries(key: 'Equity', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 400.0),
+            ]),
+            TrendSeries(key: 'Cash', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 600.0),
+            ]),
+          ]),
+        },
+      );
+      final targetsApi = FakeTargetsApi(fixedDrift: []);
+      final provider = DashboardProvider(dashboardApi: dashboardApi, targetsApi: targetsApi);
+      await provider.load();
+
+      await tester.pumpWidget(buildSubject(provider).widget);
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('By Account'));
+      await tester.pumpAndSettle();
+
+      expect(
+        tester.widget<LineChart>(find.byType(LineChart)).data.lineBarsData,
+        hasLength(2),
+      );
+
+      // Hide "Bank" via its legend entry. Scoped to GroupedTrendChart
+      // since "Bank" also appears in the stat tiles and the account
+      // breakdown list.
+      await tester.tap(
+        find.descendant(of: find.byType(GroupedTrendChart), matching: find.text('Bank')),
+      );
+      await tester.pump();
+
+      expect(
+        tester.widget<LineChart>(find.byType(LineChart)).data.lineBarsData,
+        hasLength(1),
+      );
+
+      await tester.tap(find.text('By Asset Class'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('By Account'));
+      await tester.pumpAndSettle();
+
+      // Back on "By Account": "Bank" must be visible again — the legend
+      // hide from before the detour must not have survived the round
+      // trip.
+      expect(
+        tester.widget<LineChart>(find.byType(LineChart)).data.lineBarsData,
+        hasLength(2),
+      );
     });
   });
 }

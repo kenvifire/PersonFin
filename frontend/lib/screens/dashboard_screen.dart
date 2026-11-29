@@ -9,6 +9,7 @@ import '../services/image_picker_service.dart';
 import '../widgets/account_breakdown_list.dart';
 import '../widgets/currency_switcher.dart';
 import '../widgets/drift_alert_banner.dart';
+import '../widgets/group_summary_tiles.dart';
 import '../widgets/grouped_trend_chart.dart';
 import '../widgets/net_worth_hero.dart';
 import '../widgets/sign_out_button.dart';
@@ -185,7 +186,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
         const SizedBox(height: 16),
         _buildGroupBySelector(provider),
         const SizedBox(height: 12),
-        GroupedTrendChart(series: _visibleSeries(provider, data)),
+        GroupedTrendChart(
+          key: ValueKey(provider.groupBy),
+          series: _visibleSeries(provider, data),
+          currency: data.currency,
+        ),
+        if (provider.groupBy != 'none') ...[
+          const SizedBox(height: 12),
+          GroupSummaryTiles(series: _visibleSeries(provider, data), currency: data.currency),
+        ],
         // Account filtering is only meaningful once the trend is already
         // split by account — in the other three modes there's nothing for
         // the chips to filter, so they're omitted entirely (v1 limitation).
