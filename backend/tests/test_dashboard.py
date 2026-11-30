@@ -3,6 +3,7 @@ from datetime import date
 import pytest
 
 from app.models import Account, Connection, User
+from app.schemas.dashboard import AttributionItem
 from app.services.dashboard import build_attribution
 from conftest import FailingFXRateProvider, FakeFXRateProvider
 
@@ -259,6 +260,17 @@ def test_attribution_group_by_none_returns_one_total_item(client, auth_header_fo
 
     assert [item.key for item in result.items] == ["Total"]
     assert result.items[0].change == 500
+
+
+def test_attribution_group_by_none_returns_total_even_with_no_data(client, auth_header_for, db_session):
+    auth_header_for("attr-nodata@example.com")  # user exists, has zero snapshots
+
+    result = build_attribution(
+        db_session, _user_id(db_session, "attr-nodata@example.com"), "USD", "none",
+        date(2026, 1, 1), date(2026, 2, 1), FakeFXRateProvider(),
+    )
+
+    assert result.items == [AttributionItem(key="Total", start_value=0.0, end_value=0.0, change=0.0)]
 
 
 def test_attribution_start_date_before_any_data_treats_start_as_empty(client, auth_header_for, db_session):

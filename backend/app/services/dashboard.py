@@ -254,7 +254,8 @@ def build_attribution(
     start_breakdown = breakdown_as_of(trend, start_date)
     end_breakdown = breakdown_as_of(trend, end_date)
 
-    keys = set(start_breakdown) | set(end_breakdown)
+    # "none" always has exactly one key, even when no snapshot exists yet.
+    keys = {"Total"} if group_by == "none" else set(start_breakdown) | set(end_breakdown)
     items = [
         AttributionItem(
             key=key,
