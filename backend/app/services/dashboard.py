@@ -30,6 +30,8 @@ from sqlalchemy.orm import Session, joinedload
 from app.models import Account, Snapshot
 from app.schemas.dashboard import (
     AccountSummary,
+    AttributionItem,
+    AttributionOut,
     DashboardOut,
     GroupedTrendOut,
     TrendPoint,
@@ -216,3 +218,51 @@ def build_grouped_trend(
     series = [TrendSeries(key=key, points=points) for key, points in points_by_key.items()]
 
     return GroupedTrendOut(series=series)
+
+
+def build_attribution(
+    db: Session,
+    user_id: int,
+    display_currency: str,
+    group_by: str,
+    start_date: Date,
+    end_date: Date,
+    fx_provider: FXRateProvider,
+) -> AttributionOut:
+    """Per-group change in net worth between two dates. Each group's
+    start/end value is its carried-forward value as of that date (0 if
+    nothing existed yet), so a group that disappears shows a negative
+    change."""
+    accounts = (
+        db.query(Account)
+        .options(joinedload(Account.snapshots).joinedload(Snapshot.holdings))
+        .filter(Account.user_id == user_id)
+        .all()
+    )
+    usd_to_display = fx.convert(1.0, USD, display_currency, fx_provider)
+
+    def breakdown_as_of(trend: list[tuple[Date, dict[str, float]]], as_of: Date) -> dict[str, float]:
+        # The trend is sorted by date and each entry is the full state on
+        # that date, so the last entry on or before `as_of` is the answer.
+        latest: dict[str, float] = {}
+        for taken_at, groups in trend:
+            if taken_at <= as_of:
+                latest = groups
+        return latest
+
+    trend = _build_grouped_trend_usd(accounts, group_by)
+    start_breakdown = breakdown_as_of(trend, start_date)
+    end_breakdown = breakdown_as_of(trend, end_date)
+
+    keys = set(start_breakdown) | set(end_breakdown)
+    items = [
+        AttributionItem(
+            key=key,
+            start_value=start_breakdown.get(key, 0.0) * usd_to_display,
+            end_value=end_breakdown.get(key, 0.0) * usd_to_display,
+            change=(end_breakdown.get(key, 0.0) - start_breakdown.get(key, 0.0)) * usd_to_display,
+        )
+        for key in keys
+    ]
+    items.sort(key=lambda item: item.change, reverse=True)
+    return AttributionOut(items=items)

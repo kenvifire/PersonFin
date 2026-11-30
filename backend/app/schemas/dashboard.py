@@ -38,3 +38,14 @@ class TrendSeries(BaseModel):
 
 class GroupedTrendOut(BaseModel):
     series: list[TrendSeries]
+
+
+class AttributionItem(BaseModel):
+    key: str
+    start_value: float
+    end_value: float
+    change: float
+
+
+class AttributionOut(BaseModel):
+    items: list[AttributionItem]
