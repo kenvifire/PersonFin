@@ -69,8 +69,6 @@ class AnalysisScreen extends StatelessWidget {
         const SizedBox(height: 12),
         AttributionList(items: provider.attributionItems, currency: provider.currency),
         const SizedBox(height: 24),
-        const Text('Risk', style: TextStyle(fontWeight: FontWeight.bold)),
-        const SizedBox(height: 8),
         if (provider.risk != null) RiskFlags(risk: provider.risk!, currency: provider.currency),
       ],
     );
