@@ -410,6 +410,26 @@ def test_risk_with_zero_net_worth_has_no_largest_holding(client, auth_header_for
     assert response.json() == {"by_currency": {}, "largest_holding": None}
 
 
+def test_risk_converts_amounts_with_display_currency(client, auth_header_for, use_fx_provider):
+    headers = auth_header_for("risk-fx@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-01-01", [
+        ("Big ETF", "equity", 800.0, "USD"),
+        ("Savings", "cash", 200.0, "USD"),
+    ]))
+
+    provider = use_fx_provider(FakeFXRateProvider())
+    response = client.get("/dashboard/risk?currency=CAD", headers=headers)
+
+    assert response.status_code == 200
+    assert provider.calls == [("USD", "CAD")]
+    body = response.json()
+    # Keys stay the holding currency; amounts are scaled by USD->CAD (1 / 0.72).
+    assert body["by_currency"] == {"USD": pytest.approx(1000.0 / 0.72)}
+    assert body["largest_holding"]["value"] == pytest.approx(800.0 / 0.72)
+    assert body["largest_holding"]["pct_of_net_worth"] == pytest.approx(80.0)
+
+
 def test_risk_rejects_unsupported_currency(client, auth_header_for):
     headers = auth_header_for("risk-badcur@example.com")
     response = client.get("/dashboard/risk?currency=XYZ", headers=headers)
