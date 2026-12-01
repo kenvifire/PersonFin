@@ -1,0 +1,184 @@
+import 'package:flutter/foundation.dart';
+
+import '../api/api_client.dart';
+import '../api/dashboard_api.dart';
+import '../api/targets_api.dart';
+import '../models/allocation_target.dart';
+import '../models/dashboard.dart';
+import 'dashboard_provider.dart' show LoadState;
+
+/// Preset lookback windows for the attribution section, selected via
+/// [AnalysisProvider.setPeriod].
+enum AnalysisPeriod { oneMonth, threeMonths, ytd, all }
+
+/// One asset class's allocation-drift history: its actual percentage of
+/// net worth over time ([points]) alongside its flat [targetPct] line, for
+/// `AllocationDriftChart` to render together.
+class AllocationSeries {
+  final String assetClass;
+  final double targetPct;
+  final List<({DateTime date, double pct})> points;
+
+  AllocationSeries({
+    required this.assetClass,
+    required this.targetPct,
+    required this.points,
+  });
+}
+
+/// Loads the three sections of the Analysis screen — allocation-drift
+/// history, net-worth-change attribution, and concentration/currency risk
+/// — in the currently selected display currency.
+class AnalysisProvider extends ChangeNotifier {
+  final DashboardApiBase _dashboardApi;
+  final TargetsApiBase _targetsApi;
+
+  AnalysisProvider({
+    required DashboardApiBase dashboardApi,
+    required TargetsApiBase targetsApi,
+  })  : _dashboardApi = dashboardApi,
+        _targetsApi = targetsApi;
+
+  LoadState state = LoadState.loading;
+  List<AllocationSeries> allocationHistory = [];
+  List<AttributionItem> attributionItems = [];
+  RiskSummary? risk;
+  AnalysisPeriod period = AnalysisPeriod.oneMonth;
+  String? errorMessage;
+
+  /// Display currency. An independent field, not synced with
+  /// `DashboardProvider.currency` — same convention `InsightsProvider.currency`
+  /// already follows; no cross-provider currency sync exists anywhere in
+  /// this codebase.
+  String currency = 'CAD';
+
+  /// Bumped by [reset]; see `DashboardProvider._generation`.
+  int _generation = 0;
+
+  /// Fetches the asset-class/total trend (for [allocationHistory]), the
+  /// user's allocation targets, the attribution breakdown for the current
+  /// [period], and the risk summary — all concurrently, for [currency]. On
+  /// success, updates [allocationHistory]/[attributionItems]/[risk] and
+  /// sets [state] to [LoadState.loaded]. If any request throws an
+  /// [ApiException], sets [errorMessage] to its message and [state] to
+  /// [LoadState.error]. Either way, listeners are notified once at the
+  /// end.
+  Future<void> load() async {
+    final generation = _generation;
+    try {
+      final results = await Future.wait([
+        _dashboardApi.getTrend(currency, 'asset_class'),
+        _dashboardApi.getTrend(currency, 'none'),
+        _targetsApi.listTargets(),
+        _dashboardApi.getAttribution(currency, 'asset_class', _startDateFor(period), DateTime.now()),
+        _dashboardApi.getRisk(currency),
+      ]);
+      if (generation != _generation) return;
+      allocationHistory = _buildAllocationHistory(
+        results[0] as GroupedTrend,
+        results[1] as GroupedTrend,
+        results[2] as List<AllocationTarget>,
+      );
+      attributionItems = results[3] as List<AttributionItem>;
+      risk = results[4] as RiskSummary;
+      errorMessage = null;
+      state = LoadState.loaded;
+    } on ApiException catch (e) {
+      if (generation != _generation) return;
+      errorMessage = e.message;
+      state = LoadState.error;
+    }
+    notifyListeners();
+  }
+
+  /// Switches [period] and re-fetches only [attributionItems] for it,
+  /// leaving [allocationHistory]/[risk]/[state] alone — mirrors
+  /// `DashboardProvider.refreshDrift()`'s lighter-weight patch pattern
+  /// rather than a full [load].
+  Future<void> setPeriod(AnalysisPeriod newPeriod) async {
+    period = newPeriod;
+    final generation = _generation;
+    try {
+      final items =
+          await _dashboardApi.getAttribution(currency, 'asset_class', _startDateFor(period), DateTime.now());
+      if (generation != _generation) return;
+      attributionItems = items;
+      errorMessage = null;
+    } on ApiException catch (e) {
+      if (generation != _generation) return;
+      errorMessage = e.message;
+    }
+    notifyListeners();
+  }
+
+  /// Returns to the initial, empty `loading` state — called when the
+  /// session ends, so neither a stale error nor the previous user's data
+  /// survives into the next sign-in (see `DashboardProvider.reset`).
+  /// [currency] is a device-local display preference, not user data, so
+  /// it's kept.
+  void reset() {
+    _generation++;
+    state = LoadState.loading;
+    allocationHistory = [];
+    attributionItems = [];
+    risk = null;
+    period = AnalysisPeriod.oneMonth;
+    errorMessage = null;
+    notifyListeners();
+  }
+
+  /// Marks a failed fetch's [errorMessage] as shown, without notifying —
+  /// mirrors `DashboardProvider.clearErrorMessage`.
+  void clearErrorMessage() {
+    errorMessage = null;
+  }
+
+  DateTime _startDateFor(AnalysisPeriod p) {
+    switch (p) {
+      case AnalysisPeriod.oneMonth:
+        return DateTime.now().subtract(const Duration(days: 30));
+      case AnalysisPeriod.threeMonths:
+        return DateTime.now().subtract(const Duration(days: 90));
+      case AnalysisPeriod.ytd:
+        return DateTime(DateTime.now().year, 1, 1);
+      case AnalysisPeriod.all:
+        // A sentinel predating any real data — the backend's own
+        // "no prior data" handling makes this safe (see Task 1).
+        return DateTime(2000, 1, 1);
+    }
+  }
+
+  /// Builds one [AllocationSeries] per key in [assetClassTrend], dividing
+  /// each point's value by the [totalTrend] value at the same `takenAt` to
+  /// get a percentage of net worth, and attaching the matching target
+  /// from [targets] (0 when the asset class has no target set). A point
+  /// whose date has no matching total (or a total of 0) is skipped rather
+  /// than producing a divide-by-zero or orphaned point.
+  List<AllocationSeries> _buildAllocationHistory(
+    GroupedTrend assetClassTrend,
+    GroupedTrend totalTrend,
+    List<AllocationTarget> targets,
+  ) {
+    final totalByDate = <DateTime, double>{};
+    for (final series in totalTrend.series) {
+      for (final point in series.points) {
+        totalByDate[point.takenAt] = point.value;
+      }
+    }
+    final targetByAssetClass = {for (final target in targets) target.assetClass: target.targetPct};
+
+    return assetClassTrend.series.map((series) {
+      final points = <({DateTime date, double pct})>[];
+      for (final point in series.points) {
+        final total = totalByDate[point.takenAt];
+        if (total == null || total == 0) continue;
+        points.add((date: point.takenAt, pct: point.value / total * 100));
+      }
+      return AllocationSeries(
+        assetClass: series.key,
+        targetPct: targetByAssetClass[series.key] ?? 0.0,
+        points: points,
+      );
+    }).toList();
+  }
+}
