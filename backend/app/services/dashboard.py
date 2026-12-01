@@ -34,6 +34,8 @@ from app.schemas.dashboard import (
     AttributionOut,
     DashboardOut,
     GroupedTrendOut,
+    LargestHolding,
+    RiskOut,
     TrendPoint,
     TrendSeries,
     TrendSeriesPoint,
@@ -267,3 +269,50 @@ def build_attribution(
     ]
     items.sort(key=lambda item: item.change, reverse=True)
     return AttributionOut(items=items)
+
+
+def build_risk(
+    db: Session,
+    user_id: int,
+    display_currency: str,
+    fx_provider: FXRateProvider,
+) -> RiskOut:
+    """Raw concentration inputs: each currency's current total, and the
+    single largest holding across all accounts as a share of net worth.
+    Thresholds for what counts as risky live in the frontend."""
+    accounts = (
+        db.query(Account)
+        .options(joinedload(Account.snapshots).joinedload(Snapshot.holdings))
+        .filter(Account.user_id == user_id)
+        .all()
+    )
+    usd_to_display = fx.convert(1.0, USD, display_currency, fx_provider)
+
+    net_worth_usd = 0.0
+    by_currency_usd: dict[str, float] = defaultdict(float)
+    largest: tuple[str, str, float] | None = None  # (label, asset_class, value_usd)
+
+    for account in accounts:
+        latest = _latest_snapshot(account)
+        if latest is None:
+            continue
+        net_worth_usd += _snapshot_total_usd(latest)
+        for holding in latest.holdings:
+            by_currency_usd[holding.currency] += holding.value_usd
+            if largest is None or holding.value_usd > largest[2]:
+                largest = (holding.label, holding.asset_class, holding.value_usd)
+
+    largest_holding = None
+    if largest is not None and net_worth_usd > 0:
+        label, asset_class, value_usd = largest
+        largest_holding = LargestHolding(
+            label=label,
+            asset_class=asset_class,
+            value=value_usd * usd_to_display,
+            pct_of_net_worth=value_usd / net_worth_usd * 100,
+        )
+
+    return RiskOut(
+        by_currency={currency: total * usd_to_display for currency, total in by_currency_usd.items()},
+        largest_holding=largest_holding,
+    )

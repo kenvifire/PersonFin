@@ -338,3 +338,79 @@ def test_attribution_rejects_unsupported_currency(client, auth_header_for):
         headers=headers,
     )
     assert response.status_code == 422
+
+
+# --- Risk (concentration and currency exposure) -----------------------------
+
+def _risk_snapshot(taken_at: str, holdings: list[tuple[str, str, float, str]]) -> dict:
+    """holdings: (label, asset_class, value, currency) tuples."""
+    return {
+        "taken_at": taken_at,
+        "holdings": [
+            {"label": label, "asset_class": asset_class, "quantity": None, "value": value, "currency": currency, "country": "CA"}
+            for label, asset_class, value, currency in holdings
+        ],
+    }
+
+
+def test_risk_reports_by_currency_and_largest_holding(client, auth_header_for):
+    headers = auth_header_for("risk-basic@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-01-01", [
+        ("Big ETF", "equity", 800.0, "USD"),
+        ("Savings", "cash", 200.0, "USD"),
+    ]))
+
+    response = client.get("/dashboard/risk?currency=USD", headers=headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["by_currency"] == {"USD": 1000.0}
+    assert body["largest_holding"] == {
+        "label": "Big ETF",
+        "asset_class": "equity",
+        "value": 800.0,
+        "pct_of_net_worth": pytest.approx(80.0),
+    }
+
+
+def test_risk_largest_holding_is_across_all_accounts(client, auth_header_for):
+    headers = auth_header_for("risk-multi@example.com")
+    account_a = _create_account(client, headers, "A")
+    account_b = _create_account(client, headers, "B")
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-01-01", [("Cash", "cash", 600.0, "USD")]))
+    _post_snapshot(client, headers, account_b, _risk_snapshot("2026-01-01", [("Stock", "equity", 400.0, "USD")]))
+
+    body = client.get("/dashboard/risk?currency=USD", headers=headers).json()
+
+    assert body["largest_holding"]["label"] == "Cash"
+    assert body["largest_holding"]["pct_of_net_worth"] == pytest.approx(60.0)
+
+
+def test_risk_ignores_superseded_snapshots(client, auth_header_for):
+    headers = auth_header_for("risk-latest@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-01-01", [("Old", "equity", 5000.0, "USD")]))
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-02-01", [("New", "equity", 100.0, "USD")]))
+
+    body = client.get("/dashboard/risk?currency=USD", headers=headers).json()
+
+    assert body["by_currency"] == {"USD": 100.0}
+    assert body["largest_holding"]["label"] == "New"
+    assert body["largest_holding"]["pct_of_net_worth"] == pytest.approx(100.0)
+
+
+def test_risk_with_zero_net_worth_has_no_largest_holding(client, auth_header_for):
+    headers = auth_header_for("risk-empty@example.com")
+    _create_account(client, headers, "Empty")  # no snapshot at all
+
+    response = client.get("/dashboard/risk?currency=USD", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"by_currency": {}, "largest_holding": None}
+
+
+def test_risk_rejects_unsupported_currency(client, auth_header_for):
+    headers = auth_header_for("risk-badcur@example.com")
+    response = client.get("/dashboard/risk?currency=XYZ", headers=headers)
+    assert response.status_code == 422

@@ -49,3 +49,15 @@ class AttributionItem(BaseModel):
 
 class AttributionOut(BaseModel):
     items: list[AttributionItem]
+
+
+class LargestHolding(BaseModel):
+    label: str
+    asset_class: str
+    value: float
+    pct_of_net_worth: float
+
+
+class RiskOut(BaseModel):
+    by_currency: dict[str, float]
+    largest_holding: LargestHolding | None
