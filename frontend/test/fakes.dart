@@ -102,6 +102,15 @@ class FakeDashboardApi implements DashboardApiBase {
           ]),
         ]);
   }
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+          String currency, String groupBy, DateTime startDate, DateTime endDate) =>
+      throw UnimplementedError('FakeDashboardApi.getAttribution is not used by these tests');
+
+  @override
+  Future<RiskSummary> getRisk(String currency) =>
+      throw UnimplementedError('FakeDashboardApi.getRisk is not used by these tests');
 }
 
 List<AllocationTarget> targetsFor() => [
@@ -332,6 +341,15 @@ class GatedDashboardApi implements DashboardApiBase {
   Future<GroupedTrend> getTrend(String currency, String groupBy) async {
     throw UnimplementedError('GatedDashboardApi.getTrend is not used by these tests');
   }
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+          String currency, String groupBy, DateTime startDate, DateTime endDate) =>
+      throw UnimplementedError('GatedDashboardApi.getAttribution is not used by these tests');
+
+  @override
+  Future<RiskSummary> getRisk(String currency) =>
+      throw UnimplementedError('GatedDashboardApi.getRisk is not used by these tests');
 }
 
 /// [DashboardApiBase] whose `getTrend` gates only its *first* call on
@@ -371,6 +389,15 @@ class GatedTrendDashboardApi implements DashboardApiBase {
       ]),
     ]);
   }
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+          String currency, String groupBy, DateTime startDate, DateTime endDate) =>
+      throw UnimplementedError('GatedTrendDashboardApi.getAttribution is not used by these tests');
+
+  @override
+  Future<RiskSummary> getRisk(String currency) =>
+      throw UnimplementedError('GatedTrendDashboardApi.getRisk is not used by these tests');
 }
 
 /// [InsightsApiBase] whose `project` waits on [gate] before returning, so a

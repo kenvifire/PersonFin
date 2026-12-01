@@ -122,5 +122,94 @@ void main() {
       expect(data.series.first.points.first.takenAt, DateTime(2026, 10, 1));
       expect(data.series.first.points.first.value, 500.0);
     });
+
+    test('getAttribution sends the date range as YYYY-MM-DD and parses items', () async {
+      http.Request? capturedRequest;
+      final mockClient = MockClient((request) async {
+        capturedRequest = request;
+        return http.Response(
+          jsonEncode({
+            'items': [
+              {'key': 'equity', 'start_value': 900.0, 'end_value': 1000.0, 'change': 100.0},
+              {'key': 'bond', 'start_value': 500.0, 'end_value': 450.0, 'change': -50.0},
+            ],
+          }),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      });
+      final apiClient = ApiClient(
+        baseUrl: 'https://api.example.com',
+        httpClient: mockClient,
+        getToken: () => null,
+        onUnauthorized: () {},
+      );
+      final dashboardApi = DashboardApi(apiClient);
+
+      final items = await dashboardApi.getAttribution(
+        'CAD',
+        'asset_class',
+        DateTime(2026, 1, 1),
+        DateTime(2026, 2, 1),
+      );
+
+      expect(capturedRequest!.url.path, '/dashboard/attribution');
+      expect(capturedRequest!.url.queryParameters['currency'], 'CAD');
+      expect(capturedRequest!.url.queryParameters['group_by'], 'asset_class');
+      expect(capturedRequest!.url.queryParameters['start_date'], '2026-01-01');
+      expect(capturedRequest!.url.queryParameters['end_date'], '2026-02-01');
+      expect(items, hasLength(2));
+      expect(items.first.key, 'equity');
+      expect(items.first.startValue, 900.0);
+      expect(items.first.endValue, 1000.0);
+      expect(items.first.change, 100.0);
+      expect(items.last.key, 'bond');
+      expect(items.last.change, -50.0);
+    });
+
+    test('getRisk parses by_currency and a nullable largest_holding', () async {
+      http.Response riskResponse(Object? largestHolding) => http.Response(
+            jsonEncode({
+              'by_currency': {'CAD': 1000.0, 'USD': 250.5},
+              'largest_holding': largestHolding,
+            }),
+            200,
+            headers: {'content-type': 'application/json'},
+          );
+
+      final withHolding = DashboardApi(ApiClient(
+        baseUrl: 'https://api.example.com',
+        httpClient: MockClient((request) async {
+          expect(request.url.path, '/dashboard/risk');
+          expect(request.url.queryParameters['currency'], 'CAD');
+          return riskResponse({
+            'label': 'VTI',
+            'asset_class': 'Equity',
+            'value': 600.0,
+            'pct_of_net_worth': 0.45,
+          });
+        }),
+        getToken: () => null,
+        onUnauthorized: () {},
+      ));
+
+      final risk = await withHolding.getRisk('CAD');
+      expect(risk.byCurrency, {'CAD': 1000.0, 'USD': 250.5});
+      expect(risk.largestHolding, isNotNull);
+      expect(risk.largestHolding!.label, 'VTI');
+      expect(risk.largestHolding!.assetClass, 'Equity');
+      expect(risk.largestHolding!.value, 600.0);
+      expect(risk.largestHolding!.pctOfNetWorth, 0.45);
+
+      final withoutHolding = DashboardApi(ApiClient(
+        baseUrl: 'https://api.example.com',
+        httpClient: MockClient((request) async => riskResponse(null)),
+        getToken: () => null,
+        onUnauthorized: () {},
+      ));
+
+      final emptyRisk = await withoutHolding.getRisk('CAD');
+      expect(emptyRisk.largestHolding, isNull);
+    });
   });
 }
