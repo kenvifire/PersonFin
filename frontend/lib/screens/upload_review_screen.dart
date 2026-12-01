@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/holding.dart';
+import '../providers/analysis_provider.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/insights_provider.dart';
 import '../providers/upload_flow_provider.dart';
@@ -124,11 +125,15 @@ class _UploadReviewScreenState extends State<UploadReviewScreen> {
       _handledTerminalState = true;
       final dashboardProvider = context.read<DashboardProvider>();
       final insightsProvider = context.read<InsightsProvider>();
+      final analysisProvider = context.read<AnalysisProvider>();
       WidgetsBinding.instance.addPostFrameCallback((_) async {
-        // New holdings change allocation/drift/narrative too. Not awaited:
-        // the insights call includes the (slow) LLM narrative, and the
-        // user is returning to the dashboard, not the insights tab.
+        // New holdings change allocation/drift/narrative, and the
+        // Analysis tab's own trend/attribution/risk data, too. Neither is
+        // awaited: the insights call includes the (slow) LLM narrative,
+        // and the user is returning to the dashboard, not the insights or
+        // analysis tab.
         unawaited(insightsProvider.load());
+        unawaited(analysisProvider.load());
         await dashboardProvider.load();
         if (!mounted) return;
         context.pop();

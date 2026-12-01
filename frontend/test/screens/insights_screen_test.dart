@@ -9,6 +9,7 @@ import 'package:personfin/models/dashboard.dart';
 import 'package:personfin/models/drift_flag.dart';
 import 'package:personfin/models/insights.dart';
 import 'package:personfin/models/todo.dart';
+import 'package:personfin/providers/analysis_provider.dart';
 import 'package:personfin/providers/dashboard_provider.dart';
 import 'package:personfin/providers/insights_provider.dart';
 import 'package:personfin/providers/todos_provider.dart';
@@ -29,6 +30,7 @@ import '../fakes.dart';
   InsightsProvider insightsProvider,
   TodosProvider todosProvider, {
   DashboardProvider? dashboardProvider,
+  AnalysisProvider? analysisProvider,
 }) {
   final router = GoRouter(
     initialLocation: '/insights',
@@ -48,6 +50,10 @@ import '../fakes.dart';
         value: dashboardProvider ??
             DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
       ),
+      ChangeNotifierProvider<AnalysisProvider>.value(
+        value: analysisProvider ??
+            AnalysisProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
+      ),
     ],
     child: MaterialApp.router(routerConfig: router),
   );
@@ -62,15 +68,21 @@ Widget buildSubject(
   InsightsProvider insightsProvider,
   TodosProvider todosProvider, {
   DashboardProvider? dashboardProvider,
+  AnalysisProvider? analysisProvider,
 }) {
   return MultiProvider(
     providers: [
       ChangeNotifierProvider<InsightsProvider>.value(value: insightsProvider),
       ChangeNotifierProvider<TodosProvider>.value(value: todosProvider),
-      // Read when a target edit succeeds, to refresh the dashboard's drift.
+      // Read when a target edit succeeds, to refresh the dashboard's drift
+      // (and the Analysis tab's own data).
       ChangeNotifierProvider<DashboardProvider>.value(
         value: dashboardProvider ??
             DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
+      ),
+      ChangeNotifierProvider<AnalysisProvider>.value(
+        value: analysisProvider ??
+            AnalysisProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
       ),
     ],
     child: const MaterialApp(home: InsightsScreen()),
@@ -643,6 +655,38 @@ void main() {
       expect(equityBar().isDrifted, isFalse, reason: 'insights drift re-fetched after the edit');
       expect(dashboardTargetsApi.callCount, 2,
           reason: "dashboard's drift re-fetched after the edit");
+    });
+
+    // Finding 1: AnalysisProvider must reload after a target edit, same as
+    // DashboardProvider already does, so the Analysis tab's own
+    // drift/attribution/risk data doesn't go stale.
+    testWidgets('a successful target edit also reloads AnalysisProvider', (tester) async {
+      final targets = [
+        AllocationTarget(id: 1, assetClass: 'equity', targetPct: 60.0, isUserSet: true),
+      ];
+      final targetsApi = FakeTargetsApi(fixedTargets: targets, fixedDrift: []);
+      final insightsProvider = InsightsProvider(
+        insightsApi: FakeInsightsApi(),
+        targetsApi: targetsApi,
+      );
+      await insightsProvider.load();
+      final todosProvider = TodosProvider(todosApi: FakeTodosApi());
+      final analysisDashboardApi = FakeDashboardApi();
+      final analysisProvider =
+          AnalysisProvider(dashboardApi: analysisDashboardApi, targetsApi: FakeTargetsApi());
+      await analysisProvider.load();
+      final trendCallsBefore = analysisDashboardApi.trendCallCount;
+
+      await tester.pumpWidget(
+          buildSubject(insightsProvider, todosProvider, analysisProvider: analysisProvider));
+
+      await tester.tap(find.byWidgetPredicate((w) => w is AllocationBar && w.assetClass == 'equity'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField).first, '65');
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+
+      expect(analysisDashboardApi.trendCallCount, greaterThan(trendCallsBefore));
     });
 
     testWidgets('tapping an action item navigates to /insights/project with its asset class and suggestion',

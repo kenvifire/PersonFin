@@ -138,6 +138,15 @@ class AnalysisProvider extends ChangeNotifier {
   /// `DashboardProvider._loadTrend()`'s identical reasoning for
   /// `_trendGeneration`. Only the current request's result/error is
   /// written; a stale request's result/error is silently discarded.
+  ///
+  /// On failure, [period] is deliberately *not* reverted to its previous
+  /// value, and [attributionItems] is deliberately *not* cleared — only
+  /// [errorMessage] is set, for the screen to show as a SnackBar (see
+  /// `AnalysisScreen`). This mirrors `DashboardProvider._loadTrend()`,
+  /// which likewise leaves `groupBy` at the newly selected value and
+  /// `groupedTrend` at its last-successful contents on a failed fetch,
+  /// rather than reverting the tab selection or blanking an
+  /// already-loaded screen.
   Future<void> setPeriod(AnalysisPeriod newPeriod) async {
     period = newPeriod;
     final requestId = ++_periodGeneration;

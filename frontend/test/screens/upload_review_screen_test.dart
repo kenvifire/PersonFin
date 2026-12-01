@@ -11,6 +11,7 @@ import 'package:personfin/models/account.dart';
 import 'package:personfin/models/extraction.dart';
 import 'package:personfin/models/holding.dart';
 import 'package:personfin/models/upload.dart';
+import 'package:personfin/providers/analysis_provider.dart';
 import 'package:personfin/providers/dashboard_provider.dart';
 import 'package:personfin/providers/insights_provider.dart';
 import 'package:personfin/providers/upload_flow_provider.dart';
@@ -53,6 +54,7 @@ class _HangingUploadsApi implements UploadsApiBase {
   required UploadFlowProvider uploadProvider,
   DashboardProvider? dashboardProvider,
   InsightsProvider? insightsProvider,
+  AnalysisProvider? analysisProvider,
 }) {
   final router = GoRouter(
     initialLocation: '/dashboard',
@@ -76,6 +78,10 @@ class _HangingUploadsApi implements UploadsApiBase {
       ChangeNotifierProvider<InsightsProvider>.value(
         value: insightsProvider ??
             InsightsProvider(insightsApi: FakeInsightsApi(), targetsApi: FakeTargetsApi()),
+      ),
+      ChangeNotifierProvider<AnalysisProvider>.value(
+        value: analysisProvider ??
+            AnalysisProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
       ),
     ],
     child: MaterialApp.router(routerConfig: router),
@@ -319,11 +325,15 @@ void main() {
       final insightsApi = FakeInsightsApi();
       final insightsProvider =
           InsightsProvider(insightsApi: insightsApi, targetsApi: FakeTargetsApi());
+      final analysisDashboardApi = FakeDashboardApi();
+      final analysisProvider =
+          AnalysisProvider(dashboardApi: analysisDashboardApi, targetsApi: FakeTargetsApi());
 
       final subject = buildSubject(
         uploadProvider: provider,
         dashboardProvider: dashboardProvider,
         insightsProvider: insightsProvider,
+        analysisProvider: analysisProvider,
       );
       await growSurface(tester);
       await tester.pumpWidget(subject.widget);
@@ -340,6 +350,9 @@ void main() {
       // Insights (allocation/drift/narrative) is refreshed too, not left stale.
       expect(insightsApi.callCount, 1);
       expect(insightsProvider.state, LoadState.loaded);
+      // Finding 1: AnalysisProvider must reload too, not left stale.
+      expect(analysisDashboardApi.trendCallCount, greaterThan(0));
+      expect(analysisProvider.state, LoadState.loaded);
       expect(currentLocation(subject.router), '/dashboard');
     });
 

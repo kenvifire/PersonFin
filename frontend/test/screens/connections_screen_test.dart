@@ -4,24 +4,33 @@ import 'package:provider/provider.dart';
 
 import 'package:personfin/api/api_client.dart';
 import 'package:personfin/models/connection.dart';
+import 'package:personfin/providers/analysis_provider.dart';
 import 'package:personfin/providers/connections_provider.dart';
 import 'package:personfin/providers/dashboard_provider.dart';
 import 'package:personfin/screens/connections_screen.dart';
 
 import '../fakes.dart';
 
-/// [dashboardProvider] defaults to a fresh one backed by [FakeDashboardApi]/
-/// [FakeTargetsApi] — `ConnectionsScreen` reads `DashboardProvider` (Fix 2:
-/// reloading the dashboard after a successful sync/link) from the same
-/// widget tree, so every test needs one available even when it isn't the
-/// thing under test.
-Widget buildSubject(ConnectionsProvider provider, {DashboardProvider? dashboardProvider}) {
+/// [dashboardProvider]/[analysisProvider] default to a fresh one each,
+/// backed by [FakeDashboardApi]/[FakeTargetsApi] — `ConnectionsScreen`
+/// reads both `DashboardProvider` and `AnalysisProvider` (Fix 2: reloading
+/// them after a successful sync/link) from the same widget tree, so every
+/// test needs both available even when neither is the thing under test.
+Widget buildSubject(
+  ConnectionsProvider provider, {
+  DashboardProvider? dashboardProvider,
+  AnalysisProvider? analysisProvider,
+}) {
   return MultiProvider(
     providers: [
       ChangeNotifierProvider<ConnectionsProvider>.value(value: provider),
       ChangeNotifierProvider<DashboardProvider>.value(
         value: dashboardProvider ??
             DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
+      ),
+      ChangeNotifierProvider<AnalysisProvider>.value(
+        value: analysisProvider ??
+            AnalysisProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi()),
       ),
     ],
     child: const MaterialApp(home: ConnectionsScreen()),
@@ -120,10 +129,15 @@ void main() {
       );
       final provider = ConnectionsProvider(connectionsApi: api);
       await provider.load();
+      final analysisDashboardApi = FakeDashboardApi();
+      final analysisProvider =
+          AnalysisProvider(dashboardApi: analysisDashboardApi, targetsApi: FakeTargetsApi());
+      await analysisProvider.load();
+      final analysisTrendCallsBefore = analysisDashboardApi.trendCallCount;
 
       await tester.binding.setSurfaceSize(const Size(800, 1600));
       addTearDown(() => tester.binding.setSurfaceSize(null));
-      await tester.pumpWidget(buildSubject(provider));
+      await tester.pumpWidget(buildSubject(provider, analysisProvider: analysisProvider));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Connect a bank'));
@@ -155,6 +169,8 @@ void main() {
       // Back on the (now reloaded) connections list.
       expect(provider.connectState, ConnectFlowState.idle);
       expect(find.text('Connect a bank'), findsOneWidget);
+      // Finding 1: AnalysisProvider must reload too.
+      expect(analysisDashboardApi.trendCallCount, greaterThan(analysisTrendCallsBefore));
     });
 
     // Review Focus (Fix 4): SimpleFIN reports liability balances (credit
@@ -303,14 +319,22 @@ void main() {
           DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
       await dashboardProvider.load();
       expect(dashboardApi.callCount, 1);
+      final analysisDashboardApi = FakeDashboardApi();
+      final analysisProvider =
+          AnalysisProvider(dashboardApi: analysisDashboardApi, targetsApi: FakeTargetsApi());
+      await analysisProvider.load();
+      final analysisTrendCallsBefore = analysisDashboardApi.trendCallCount;
 
-      await tester.pumpWidget(buildSubject(provider, dashboardProvider: dashboardProvider));
+      await tester.pumpWidget(buildSubject(provider,
+          dashboardProvider: dashboardProvider, analysisProvider: analysisProvider));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Sync now'));
       await tester.pumpAndSettle();
 
       expect(dashboardApi.callCount, 2);
+      // Finding 1: AnalysisProvider must reload too.
+      expect(analysisDashboardApi.trendCallCount, greaterThan(analysisTrendCallsBefore));
     });
 
     testWidgets('a failed sync run (last_sync_error set) does not reload the dashboard',
