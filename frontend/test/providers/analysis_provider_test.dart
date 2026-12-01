@@ -92,6 +92,35 @@ void main() {
       expect(dashboardApi.lastAttributionStartDate, DateTime(now.year, 1, 1));
     });
 
+    // Regression (reviewer finding on commit 0171934): setPeriod() shared
+    // the top-level _generation counter, which is only bumped by reset(),
+    // so two rapid setPeriod calls had no guard against resolving out of
+    // issue order — whichever response happened to *land* last won,
+    // regardless of which was issued last. Mirrors
+    // DashboardProvider's "two rapid setGroupBy calls" regression test.
+    test(
+        'two rapid setPeriod calls resolve to the one issued last, even when its '
+        "response arrives before the earlier call's", () async {
+      final dashboardApi = GatedAttributionDashboardApi();
+      final provider = AnalysisProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+
+      final firstCall =
+          provider.setPeriod(AnalysisPeriod.ytd); // getAttribution call #1: gated, never resolves here
+      await provider.setPeriod(AnalysisPeriod.threeMonths); // getAttribution call #2: resolves immediately
+
+      expect(provider.period, AnalysisPeriod.threeMonths);
+      expect(provider.attributionItems.single.key, 'call-2');
+
+      // Now let the stale (ytd) response land, well after the
+      // threeMonths response already won.
+      dashboardApi.gate.complete();
+      await firstCall;
+
+      expect(provider.period, AnalysisPeriod.threeMonths);
+      // Without the per-setPeriod generation guard, this would be 'call-1'.
+      expect(provider.attributionItems.single.key, 'call-2');
+    });
+
     test('a load() response landing after reset() does not overwrite the reset state', () async {
       final dashboardApi = GatedAnalysisDashboardApi();
       final provider = AnalysisProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());

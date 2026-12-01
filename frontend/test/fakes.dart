@@ -194,6 +194,39 @@ class GatedAnalysisDashboardApi implements DashboardApiBase {
   }
 }
 
+/// [DashboardApiBase] whose `getAttribution` gates only its *first* call on
+/// [gate] before returning; every later call resolves immediately. Lets a
+/// test simulate two rapid `AnalysisProvider.setPeriod` calls resolving out
+/// of request order — mirrors `GatedTrendDashboardApi`'s "only the first
+/// call gates" semantics exactly, for the same reason (see its doc
+/// comment). Each response's single item's `key` encodes which call (by
+/// issue order, not arrival order) produced it, so a test can tell which
+/// call's result ended up written to the provider.
+class GatedAttributionDashboardApi implements DashboardApiBase {
+  final gate = Completer<void>();
+  int _getAttributionCallCount = 0;
+
+  @override
+  Future<DashboardData> getDashboard(String currency) async => dashboardFor(currency);
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async => GroupedTrend(series: []);
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+      String currency, String groupBy, DateTime startDate, DateTime endDate) async {
+    final callNumber = ++_getAttributionCallCount;
+    if (callNumber == 1) {
+      await gate.future;
+    }
+    return [AttributionItem(key: 'call-$callNumber', startValue: 0, endValue: 0, change: 0)];
+  }
+
+  @override
+  Future<RiskSummary> getRisk(String currency) async =>
+      RiskSummary(byCurrency: {}, largestHolding: null);
+}
+
 List<AllocationTarget> targetsFor() => [
       AllocationTarget(id: 1, assetClass: 'Equity', targetPct: 60.0, isUserSet: true),
       AllocationTarget(id: 2, assetClass: 'Bond', targetPct: 40.0, isUserSet: false),

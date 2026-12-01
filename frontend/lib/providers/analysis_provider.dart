@@ -55,6 +55,15 @@ class AnalysisProvider extends ChangeNotifier {
   /// Bumped by [reset]; see `DashboardProvider._generation`.
   int _generation = 0;
 
+  /// Bumped by every [setPeriod] call (and by [reset]); an attribution
+  /// response belonging to an older period-generation is dropped instead
+  /// of written, so switching [period] again before an earlier
+  /// [setPeriod] fetch resolves can never let that stale result overwrite
+  /// the newer one — mirrors `DashboardProvider._trendGeneration`'s role,
+  /// scoped specifically to [setPeriod] fetches rather than widening
+  /// [_generation] itself (which also guards [load]).
+  int _periodGeneration = 0;
+
   /// Fetches the asset-class/total trend (for [allocationHistory]), the
   /// user's allocation targets, the attribution breakdown for the current
   /// [period], and the risk summary — all concurrently, for [currency]. On
@@ -95,17 +104,25 @@ class AnalysisProvider extends ChangeNotifier {
   /// leaving [allocationHistory]/[risk]/[state] alone — mirrors
   /// `DashboardProvider.refreshDrift()`'s lighter-weight patch pattern
   /// rather than a full [load].
+  ///
+  /// Guarded by [_periodGeneration] rather than the shared [_generation]:
+  /// two rapid period switches (e.g. the period selector tapped twice
+  /// before the first fetch resolves) must resolve to whichever was
+  /// issued *last*, not whichever happens to land last — mirrors
+  /// `DashboardProvider._loadTrend()`'s identical reasoning for
+  /// `_trendGeneration`. Only the current request's result/error is
+  /// written; a stale request's result/error is silently discarded.
   Future<void> setPeriod(AnalysisPeriod newPeriod) async {
     period = newPeriod;
-    final generation = _generation;
+    final requestId = ++_periodGeneration;
     try {
       final items =
           await _dashboardApi.getAttribution(currency, 'asset_class', _startDateFor(period), DateTime.now());
-      if (generation != _generation) return;
+      if (requestId != _periodGeneration) return;
       attributionItems = items;
       errorMessage = null;
     } on ApiException catch (e) {
-      if (generation != _generation) return;
+      if (requestId != _periodGeneration) return;
       errorMessage = e.message;
     }
     notifyListeners();
@@ -118,6 +135,10 @@ class AnalysisProvider extends ChangeNotifier {
   /// it's kept.
   void reset() {
     _generation++;
+    // Also invalidates any setPeriod fetch still in flight, for the same
+    // reason `_generation` invalidates `load()` — a response belonging to
+    // a signed-out session must never land after the reset.
+    _periodGeneration++;
     state = LoadState.loading;
     allocationHistory = [];
     attributionItems = [];
