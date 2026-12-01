@@ -55,41 +55,67 @@ class AnalysisProvider extends ChangeNotifier {
   /// Bumped by [reset]; see `DashboardProvider._generation`.
   int _generation = 0;
 
-  /// Bumped by every [setPeriod] call (and by [reset]); an attribution
-  /// response belonging to an older period-generation is dropped instead
-  /// of written, so switching [period] again before an earlier
-  /// [setPeriod] fetch resolves can never let that stale result overwrite
-  /// the newer one — mirrors `DashboardProvider._trendGeneration`'s role,
-  /// scoped specifically to [setPeriod] fetches rather than widening
-  /// [_generation] itself (which also guards [load]).
+  /// Bumped by every [setPeriod] call, and also by [load] (and by
+  /// [reset]); an attribution response belonging to an older
+  /// period-generation is dropped instead of written. This guards two
+  /// distinct races the same way: switching [period] again before an
+  /// earlier [setPeriod] fetch resolves can never let that stale result
+  /// overwrite the newer one (mirrors `DashboardProvider._trendGeneration`'s
+  /// role, scoped specifically to [setPeriod] fetches rather than widening
+  /// [_generation] itself); and — now that [load] can be triggered while
+  /// the screen already shows loaded content (e.g. after a mutation
+  /// elsewhere in the app reloads this provider), an in-flight [setPeriod]
+  /// fetch issued *before* that [load] call must not be allowed to
+  /// overwrite what [load] writes when it lands after. [load] bumping
+  /// this counter makes any such in-flight [setPeriod] request stale the
+  /// moment [load] starts, without [setPeriod] needing its own guard
+  /// against [load] (it already only compares against the latest value of
+  /// this same counter).
   int _periodGeneration = 0;
 
-  /// Fetches the asset-class/total trend (for [allocationHistory]), the
-  /// user's allocation targets, the attribution breakdown for the current
-  /// [period], and the risk summary — all concurrently, for [currency]. On
-  /// success, updates [allocationHistory]/[attributionItems]/[risk] and
-  /// sets [state] to [LoadState.loaded]. If any request throws an
-  /// [ApiException], sets [errorMessage] to its message and [state] to
-  /// [LoadState.error]. Either way, listeners are notified once at the
-  /// end.
+  /// The earliest `takenAt` across the `'none'`-grouped ("Total") trend
+  /// series, as last computed by [load] — used by [_startDateFor] as the
+  /// "All" preset's start date (the design spec's "the account's earliest
+  /// snapshot"). `null` until the first successful [load], or if that
+  /// trend genuinely has no data yet.
+  DateTime? _earliestSnapshotDate;
+
+  /// Fetches the asset-class/total trend (for [allocationHistory]) and the
+  /// user's allocation targets first, then — once the trend data is in
+  /// hand, so [_earliestSnapshotDate] (and therefore the "All" period's
+  /// start date, if that's the currently selected [period]) reflects this
+  /// load rather than a stale or absent prior value — the attribution
+  /// breakdown for the current [period] and the risk summary, all for
+  /// [currency]. On success, updates
+  /// [allocationHistory]/[attributionItems]/[risk] and sets [state] to
+  /// [LoadState.loaded]. If any request throws an [ApiException], sets
+  /// [errorMessage] to its message and [state] to [LoadState.error].
+  /// Either way, listeners are notified once at the end.
   Future<void> load() async {
     final generation = _generation;
+    // Invalidates any setPeriod() fetch still in flight — see
+    // _periodGeneration's doc comment.
+    _periodGeneration++;
     try {
-      final results = await Future.wait([
+      final trendResults = await Future.wait([
         _dashboardApi.getTrend(currency, 'asset_class'),
         _dashboardApi.getTrend(currency, 'none'),
         _targetsApi.listTargets(),
+      ]);
+      if (generation != _generation) return;
+      final assetClassTrend = trendResults[0] as GroupedTrend;
+      final totalTrend = trendResults[1] as GroupedTrend;
+      final targets = trendResults[2] as List<AllocationTarget>;
+      _earliestSnapshotDate = _earliestDateIn(totalTrend);
+
+      final attributionAndRisk = await Future.wait([
         _dashboardApi.getAttribution(currency, 'asset_class', _startDateFor(period), DateTime.now()),
         _dashboardApi.getRisk(currency),
       ]);
       if (generation != _generation) return;
-      allocationHistory = _buildAllocationHistory(
-        results[0] as GroupedTrend,
-        results[1] as GroupedTrend,
-        results[2] as List<AllocationTarget>,
-      );
-      attributionItems = results[3] as List<AttributionItem>;
-      risk = results[4] as RiskSummary;
+      allocationHistory = _buildAllocationHistory(assetClassTrend, totalTrend, targets);
+      attributionItems = attributionAndRisk[0] as List<AttributionItem>;
+      risk = attributionAndRisk[1] as RiskSummary;
       errorMessage = null;
       state = LoadState.loaded;
     } on ApiException catch (e) {
@@ -145,6 +171,7 @@ class AnalysisProvider extends ChangeNotifier {
     risk = null;
     period = AnalysisPeriod.oneMonth;
     errorMessage = null;
+    _earliestSnapshotDate = null;
     notifyListeners();
   }
 
@@ -163,18 +190,42 @@ class AnalysisProvider extends ChangeNotifier {
       case AnalysisPeriod.ytd:
         return DateTime(DateTime.now().year, 1, 1);
       case AnalysisPeriod.all:
-        // A sentinel predating any real data — the backend's own
-        // "no prior data" handling makes this safe (see Task 1).
-        return DateTime(2000, 1, 1);
+        // The design spec's "the account's earliest snapshot" — falling
+        // back to a sentinel predating any real data only when there's
+        // genuinely no trend data yet (the backend's own "no prior data"
+        // handling makes that fallback safe).
+        return _earliestSnapshotDate ?? DateTime(2000, 1, 1);
     }
   }
 
-  /// Builds one [AllocationSeries] per key in [assetClassTrend], dividing
-  /// each point's value by the [totalTrend] value at the same `takenAt` to
-  /// get a percentage of net worth, and attaching the matching target
-  /// from [targets] (0 when the asset class has no target set). A point
-  /// whose date has no matching total (or a total of 0) is skipped rather
-  /// than producing a divide-by-zero or orphaned point.
+  /// The earliest `takenAt` across every series/point in [trend], or
+  /// `null` if [trend] has no points at all.
+  DateTime? _earliestDateIn(GroupedTrend trend) {
+    DateTime? earliest;
+    for (final series in trend.series) {
+      for (final point in series.points) {
+        if (earliest == null || point.takenAt.isBefore(earliest)) {
+          earliest = point.takenAt;
+        }
+      }
+    }
+    return earliest;
+  }
+
+  /// Builds one [AllocationSeries] per allocation target in [targets] —
+  /// not only for asset classes that happen to appear in
+  /// [assetClassTrend] — so a class with a target but zero holdings ever
+  /// still gets a (flat, zero) line, the same way Insights' own drift
+  /// widget shows a 100%-under-allocated class with no holdings.
+  ///
+  /// Each series' points cover every date present in [totalTrend] (the
+  /// `'none'`-grouped "Total" series) rather than only the dates where
+  /// that asset class itself has an entry: a missing value for a date is
+  /// treated as 0.0 once at least one account has reported *something* as
+  /// of that date (i.e. [totalTrend] has a non-zero total for it), so a
+  /// class that's sold off entirely drops to 0% in the chart instead of
+  /// its line simply stopping. A date whose total is missing or 0 is
+  /// skipped rather than producing a divide-by-zero or orphaned point.
   List<AllocationSeries> _buildAllocationHistory(
     GroupedTrend assetClassTrend,
     GroupedTrend totalTrend,
@@ -186,18 +237,27 @@ class AnalysisProvider extends ChangeNotifier {
         totalByDate[point.takenAt] = point.value;
       }
     }
-    final targetByAssetClass = {for (final target in targets) target.assetClass: target.targetPct};
+    final sortedDates = totalByDate.keys.toList()..sort();
 
-    return assetClassTrend.series.map((series) {
+    final valuesByAssetClassAndDate = <String, Map<DateTime, double>>{};
+    for (final series in assetClassTrend.series) {
+      valuesByAssetClassAndDate[series.key] = {
+        for (final point in series.points) point.takenAt: point.value,
+      };
+    }
+
+    return targets.map((target) {
+      final byDate = valuesByAssetClassAndDate[target.assetClass] ?? const {};
       final points = <({DateTime date, double pct})>[];
-      for (final point in series.points) {
-        final total = totalByDate[point.takenAt];
+      for (final date in sortedDates) {
+        final total = totalByDate[date];
         if (total == null || total == 0) continue;
-        points.add((date: point.takenAt, pct: point.value / total * 100));
+        final value = byDate[date] ?? 0.0;
+        points.add((date: date, pct: value / total * 100));
       }
       return AllocationSeries(
-        assetClass: series.key,
-        targetPct: targetByAssetClass[series.key] ?? 0.0,
+        assetClass: target.assetClass,
+        targetPct: target.targetPct,
         points: points,
       );
     }).toList();

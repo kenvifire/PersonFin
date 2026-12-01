@@ -33,6 +33,10 @@ class AllocationDriftChart extends StatelessWidget {
       for (var i = 0; i < sortedDates.length; i++) sortedDates[i]: i,
     };
     final lastX = sortedDates.isEmpty ? 0.0 : (sortedDates.length - 1).toDouble();
+    // When there's only one unique date, lastX is 0 and a target line
+    // spanning [0, lastX] would collapse to a zero-length (invisible)
+    // segment. Give it a minimum visible span instead.
+    final targetLineEndX = lastX == 0 ? 1.0 : lastX;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -54,12 +58,18 @@ class AllocationDriftChart extends StatelessWidget {
                     ],
                     isCurved: true,
                     color: colorForKey(s.assetClass, allAssetClasses),
-                    dotData: const FlDotData(show: false),
+                    // A line needs 2+ points to draw anything; with
+                    // exactly one point (e.g. a user's very first
+                    // snapshot) and dots hidden, the series would render
+                    // completely invisibly. Show a dot only in that case,
+                    // so a multi-point series still renders as a clean
+                    // line with no dot clutter.
+                    dotData: FlDotData(show: s.points.length == 1),
                   ),
                   LineChartBarData(
                     spots: [
                       FlSpot(0, s.targetPct),
-                      FlSpot(lastX, s.targetPct),
+                      FlSpot(targetLineEndX, s.targetPct),
                     ],
                     color: colorForKey(s.assetClass, allAssetClasses),
                     dashArray: const [4, 4],

@@ -135,5 +135,126 @@ void main() {
       expect(provider.attributionItems, isEmpty);
       expect(provider.risk, isNull);
     });
+
+    // Regression: load() and setPeriod() each wrote attributionItems with
+    // no guard against each other (only setPeriod() vs setPeriod() was
+    // guarded, via _periodGeneration). Once load() can be triggered while
+    // the screen already shows loaded content (e.g. after a mutation
+    // elsewhere in the app), a setPeriod() call still in flight must not
+    // be allowed to overwrite whatever a later load() wrote.
+    test('a load() call invalidates an in-flight setPeriod() response, so it cannot '
+        "overwrite load()'s result when it lands late", () async {
+      final dashboardApi = GatedPeriodVsLoadDashboardApi();
+      final provider = AnalysisProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+
+      // setPeriod()'s getAttribution call (#1) is gated and won't resolve yet.
+      final periodCall = provider.setPeriod(AnalysisPeriod.ytd);
+
+      // load() issues getAttribution call #2, which resolves immediately.
+      await provider.load();
+      expect(provider.attributionItems.single.key, 'from-load');
+
+      // Now let setPeriod()'s stale response land.
+      dashboardApi.gate.complete();
+      await periodCall;
+
+      expect(provider.attributionItems.single.key, 'from-load');
+    });
+
+    // Regression (plan Task 1 / design spec): the "All" preset used a
+    // DateTime(2000, 1, 1) sentinel instead of the account's earliest
+    // snapshot date, making every attribution row show change == endValue
+    // and get labelled "new this period" even when there's real history.
+    test(
+        'setPeriod(AnalysisPeriod.all) requests attribution with the earliest real '
+        'snapshot date, not the year-2000 sentinel', () async {
+      final earliest = DateTime(2024, 3, 15);
+      final dashboardApi = FakeDashboardApi(
+        fixedTrendByGroup: {
+          'none': GroupedTrend(series: [
+            TrendSeries(key: 'Total', points: [
+              TrendSeriesPoint(takenAt: earliest, value: 100.0),
+              TrendSeriesPoint(takenAt: DateTime(2025, 1, 1), value: 150.0),
+            ]),
+          ]),
+        },
+        fixedAttribution: [],
+        fixedRisk: RiskSummary(byCurrency: {}, largestHolding: null),
+      );
+      final provider = AnalysisProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
+      await provider.load();
+
+      await provider.setPeriod(AnalysisPeriod.all);
+
+      expect(provider.period, AnalysisPeriod.all);
+      expect(dashboardApi.lastAttributionStartDate, earliest);
+    });
+
+    // Regression (Finding 5a): an asset class sold off entirely should
+    // drop to 0% in the chart, not simply stop (which previously happened
+    // because the trend data has no entry for a date with no holdings).
+    test('a class that disappears partway through drops to 0%, not stops', () async {
+      final dashboardApi = FakeDashboardApi(
+        fixedTrendByGroup: {
+          'asset_class': GroupedTrend(series: [
+            TrendSeries(key: 'equity', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0),
+              // No point on 2026-1-2: equity was sold off entirely.
+            ]),
+          ]),
+          'none': GroupedTrend(series: [
+            TrendSeries(key: 'Total', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0),
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 2), value: 100.0),
+            ]),
+          ]),
+        },
+        fixedAttribution: [],
+        fixedRisk: RiskSummary(byCurrency: {}, largestHolding: null),
+      );
+      final targetsApi = FakeTargetsApi(fixedTargets: [
+        AllocationTarget(id: 1, assetClass: 'equity', targetPct: 60.0, isUserSet: true),
+      ]);
+      final provider = AnalysisProvider(dashboardApi: dashboardApi, targetsApi: targetsApi);
+
+      await provider.load();
+
+      final series = provider.allocationHistory.single;
+      expect(series.points, hasLength(2));
+      expect(series.points[0].pct, 100.0);
+      expect(series.points[1].pct, 0.0);
+    });
+
+    // Regression (Finding 5b): a class with a target but zero holdings
+    // ever (the most interesting case: 100% under-allocated) must still
+    // appear, as a flat 0% line, rather than being omitted entirely.
+    test('a class with a target but no trend entries at all appears as a flat 0% line',
+        () async {
+      final dashboardApi = FakeDashboardApi(
+        fixedTrendByGroup: {
+          'asset_class': GroupedTrend(series: []),
+          'none': GroupedTrend(series: [
+            TrendSeries(key: 'Total', points: [
+              TrendSeriesPoint(takenAt: DateTime(2026, 1, 1), value: 100.0),
+            ]),
+          ]),
+        },
+        fixedAttribution: [],
+        fixedRisk: RiskSummary(byCurrency: {}, largestHolding: null),
+      );
+      final targetsApi = FakeTargetsApi(fixedTargets: [
+        AllocationTarget(id: 1, assetClass: 'bond', targetPct: 10.0, isUserSet: true),
+      ]);
+      final provider = AnalysisProvider(dashboardApi: dashboardApi, targetsApi: targetsApi);
+
+      await provider.load();
+
+      expect(provider.allocationHistory, hasLength(1));
+      final series = provider.allocationHistory.single;
+      expect(series.assetClass, 'bond');
+      expect(series.targetPct, 10.0);
+      expect(series.points, hasLength(1));
+      expect(series.points.single.pct, 0.0);
+    });
   });
 }

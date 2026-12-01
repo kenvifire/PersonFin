@@ -227,6 +227,39 @@ class GatedAttributionDashboardApi implements DashboardApiBase {
       RiskSummary(byCurrency: {}, largestHolding: null);
 }
 
+/// [DashboardApiBase] whose `getAttribution` gates only its *first* call
+/// (simulating a `setPeriod()` fetch) on [gate]; every later call (e.g.
+/// `load()`'s own `getAttribution`) resolves immediately with distinct
+/// data. Lets a test simulate `load()` starting and finishing while an
+/// earlier `setPeriod()` fetch is still in flight, then letting that
+/// stale response land late, to confirm it does not overwrite what
+/// `load()` wrote.
+class GatedPeriodVsLoadDashboardApi implements DashboardApiBase {
+  final gate = Completer<void>();
+  int _getAttributionCallCount = 0;
+
+  @override
+  Future<DashboardData> getDashboard(String currency) async => dashboardFor(currency);
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async => GroupedTrend(series: []);
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+      String currency, String groupBy, DateTime startDate, DateTime endDate) async {
+    final callNumber = ++_getAttributionCallCount;
+    if (callNumber == 1) {
+      await gate.future;
+      return [AttributionItem(key: 'from-setPeriod', startValue: 0, endValue: 0, change: 0)];
+    }
+    return [AttributionItem(key: 'from-load', startValue: 0, endValue: 0, change: 0)];
+  }
+
+  @override
+  Future<RiskSummary> getRisk(String currency) async =>
+      RiskSummary(byCurrency: {}, largestHolding: null);
+}
+
 List<AllocationTarget> targetsFor() => [
       AllocationTarget(id: 1, assetClass: 'Equity', targetPct: 60.0, isUserSet: true),
       AllocationTarget(id: 2, assetClass: 'Bond', targetPct: 40.0, isUserSet: false),

@@ -57,6 +57,30 @@ void main() {
     expect(cashActual.spots.single.x, 2.0);
   });
 
+  testWidgets(
+      'a single-date series renders visibly: shown as a dot, and the target line '
+      'has a non-zero span', (tester) async {
+    final series = [
+      AllocationSeries(assetClass: 'equity', targetPct: 60, points: [
+        (date: DateTime(2026, 1, 1), pct: 50.0),
+      ]),
+    ];
+    await tester.pumpWidget(
+        MaterialApp(home: Scaffold(body: AllocationDriftChart(series: series))));
+
+    final chart = tester.widget<LineChart>(find.byType(LineChart));
+    final actual = chart.data.lineBarsData[0];
+    final target = chart.data.lineBarsData[1];
+
+    // A line needs 2+ points to draw; with only one point and dots
+    // hidden, nothing would be visible at all.
+    expect(actual.spots, hasLength(1));
+    expect(actual.dotData.show, isTrue);
+    // The target reference line must not collapse to a zero-length
+    // segment when there's only one unique date.
+    expect(target.spots.first.x, isNot(target.spots.last.x));
+  });
+
   testWidgets('each asset class gets its own color via colorForKey', (tester) async {
     final series = [
       AllocationSeries(assetClass: 'equity', targetPct: 60, points: [
