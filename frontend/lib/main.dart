@@ -15,6 +15,7 @@ import 'api/todos_api.dart';
 import 'api/uploads_api.dart';
 import 'auth/auth_service.dart';
 import 'auth/google_auth_service.dart';
+import 'providers/analysis_provider.dart';
 import 'providers/connections_provider.dart';
 import 'providers/dashboard_provider.dart';
 import 'providers/insights_provider.dart';
@@ -111,9 +112,9 @@ class MyApp extends StatefulWidget {
 /// [AuthService]:
 ///
 /// - signed in (at startup with a restored token, or on a fresh login):
-///   load all four, so they fetch the *current* user's data;
+///   load all five, so they fetch the *current* user's data;
 /// - signed out (explicit sign-out, or a 401 anywhere via ApiClient's
-///   `onUnauthorized`): reset all four to an empty `loading` state, so
+///   `onUnauthorized`): reset all five to an empty `loading` state, so
 ///   neither a stale error screen nor the previous user's financial data
 ///   survives into the next sign-in.
 ///
@@ -124,6 +125,7 @@ class _MyAppState extends State<MyApp> {
   late final InsightsProvider _insightsProvider;
   late final TodosProvider _todosProvider;
   late final ConnectionsProvider _connectionsProvider;
+  late final AnalysisProvider _analysisProvider;
   late final GoRouter _router;
   late bool _wasAuthenticated;
 
@@ -140,6 +142,10 @@ class _MyAppState extends State<MyApp> {
     );
     _todosProvider = TodosProvider(todosApi: widget.todosApi);
     _connectionsProvider = ConnectionsProvider(connectionsApi: widget.connectionsApi);
+    _analysisProvider = AnalysisProvider(
+      dashboardApi: widget.dashboardApi,
+      targetsApi: widget.targetsApi,
+    );
     _router = buildRouter(
       widget.authService,
       imagePickerService: widget.imagePickerService,
@@ -171,6 +177,7 @@ class _MyAppState extends State<MyApp> {
     _insightsProvider.reset();
     _todosProvider.reset();
     _connectionsProvider.reset();
+    _analysisProvider.reset();
   }
 
   /// Resets first, so anything written while signed out (e.g. a 401 from a
@@ -183,6 +190,7 @@ class _MyAppState extends State<MyApp> {
     _insightsProvider.load();
     _todosProvider.load();
     _connectionsProvider.load();
+    _analysisProvider.load();
   }
 
   @override
@@ -193,6 +201,7 @@ class _MyAppState extends State<MyApp> {
     _insightsProvider.dispose();
     _todosProvider.dispose();
     _connectionsProvider.dispose();
+    _analysisProvider.dispose();
     super.dispose();
   }
 
@@ -209,6 +218,7 @@ class _MyAppState extends State<MyApp> {
         ChangeNotifierProvider<InsightsProvider>.value(value: _insightsProvider),
         ChangeNotifierProvider<TodosProvider>.value(value: _todosProvider),
         ChangeNotifierProvider<ConnectionsProvider>.value(value: _connectionsProvider),
+        ChangeNotifierProvider<AnalysisProvider>.value(value: _analysisProvider),
       ],
       child: MaterialApp.router(
         title: 'PersonFin',
