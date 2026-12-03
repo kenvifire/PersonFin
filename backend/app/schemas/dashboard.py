@@ -38,3 +38,26 @@ class TrendSeries(BaseModel):
 
 class GroupedTrendOut(BaseModel):
     series: list[TrendSeries]
+
+
+class AttributionItem(BaseModel):
+    key: str
+    start_value: float
+    end_value: float
+    change: float
+
+
+class AttributionOut(BaseModel):
+    items: list[AttributionItem]
+
+
+class LargestHolding(BaseModel):
+    label: str
+    asset_class: str
+    value: float
+    pct_of_net_worth: float
+
+
+class RiskOut(BaseModel):
+    by_currency: dict[str, float]
+    largest_holding: LargestHolding | None

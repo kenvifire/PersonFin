@@ -3,6 +3,7 @@ import 'package:intl/intl.dart';
 import 'package:provider/provider.dart';
 
 import '../models/connection.dart';
+import '../providers/analysis_provider.dart';
 import '../providers/connections_provider.dart';
 import '../providers/dashboard_provider.dart';
 
@@ -226,12 +227,18 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
   /// replaces with a new instance (the request succeeded, whether or not
   /// the sync *run* itself then recorded a `last_sync_error`).
   Future<void> _onSyncNow(ConnectionsProvider provider, int connectionId) async {
+    // Captured before the `await`, same as `_onConfirmLink` below — using
+    // `context` again after an `await`, even behind a `mounted` check,
+    // trips `use_build_context_synchronously`.
+    final dashboardProvider = context.read<DashboardProvider>();
+    final analysisProvider = context.read<AnalysisProvider>();
     final before = provider.connections.firstWhere((c) => c.id == connectionId);
     await provider.syncNow(connectionId);
     if (!mounted) return;
     final after = provider.connections.firstWhere((c) => c.id == connectionId, orElse: () => before);
     if (!identical(after, before) && after.lastSyncError == null) {
-      await context.read<DashboardProvider>().load();
+      await dashboardProvider.load();
+      await analysisProvider.load();
     }
   }
 
@@ -394,6 +401,9 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
   }
 
   Future<void> _onConfirmLink(ConnectionsProvider provider) async {
+    // Captured before the `await` — see `_onSyncNow`'s doc comment.
+    final dashboardProvider = context.read<DashboardProvider>();
+    final analysisProvider = context.read<AnalysisProvider>();
     final institution = _institutionController.text.trim();
     final country = _countryController.text.trim();
     final selections = [
@@ -414,7 +424,8 @@ class _ConnectionsScreenState extends State<ConnectionsScreen> {
     // linked accounts change net worth, so the dashboard must pick them
     // up without waiting for an unrelated navigation to trigger a reload.
     if (provider.connectState == ConnectFlowState.idle) {
-      await context.read<DashboardProvider>().load();
+      await dashboardProvider.load();
+      await analysisProvider.load();
     }
   }
 

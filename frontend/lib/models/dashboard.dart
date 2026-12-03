@@ -117,3 +117,65 @@ class GroupedTrend {
             .toList(),
       );
 }
+
+/// One group's start value, end value and change over an attribution window,
+/// as returned by `GET /dashboard/attribution`.
+class AttributionItem {
+  final String key;
+  final double startValue;
+  final double endValue;
+  final double change;
+
+  AttributionItem({
+    required this.key,
+    required this.startValue,
+    required this.endValue,
+    required this.change,
+  });
+
+  factory AttributionItem.fromJson(Map<String, dynamic> json) => AttributionItem(
+        key: json['key'] as String,
+        startValue: (json['start_value'] as num).toDouble(),
+        endValue: (json['end_value'] as num).toDouble(),
+        change: (json['change'] as num).toDouble(),
+      );
+}
+
+/// The single largest holding reported by `GET /dashboard/risk`.
+class LargestHolding {
+  final String label;
+  final String assetClass;
+  final double value;
+  final double pctOfNetWorth;
+
+  LargestHolding({
+    required this.label,
+    required this.assetClass,
+    required this.value,
+    required this.pctOfNetWorth,
+  });
+
+  factory LargestHolding.fromJson(Map<String, dynamic> json) => LargestHolding(
+        label: json['label'] as String,
+        assetClass: json['asset_class'] as String,
+        value: (json['value'] as num).toDouble(),
+        pctOfNetWorth: (json['pct_of_net_worth'] as num).toDouble(),
+      );
+}
+
+/// The full `GET /dashboard/risk` response: exposure by currency and the
+/// largest single holding (null when there are no holdings).
+class RiskSummary {
+  final Map<String, double> byCurrency;
+  final LargestHolding? largestHolding;
+
+  RiskSummary({required this.byCurrency, required this.largestHolding});
+
+  factory RiskSummary.fromJson(Map<String, dynamic> json) => RiskSummary(
+        byCurrency: (json['by_currency'] as Map<String, dynamic>)
+            .map((key, value) => MapEntry(key, (value as num).toDouble())),
+        largestHolding: json['largest_holding'] == null
+            ? null
+            : LargestHolding.fromJson(json['largest_holding'] as Map<String, dynamic>),
+      );
+}

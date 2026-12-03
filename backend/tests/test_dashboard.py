@@ -1,5 +1,10 @@
+from datetime import date
+
 import pytest
 
+from app.models import Account, Connection, User
+from app.schemas.dashboard import AttributionItem
+from app.services.dashboard import build_attribution
 from conftest import FailingFXRateProvider, FakeFXRateProvider
 
 
@@ -185,4 +190,247 @@ def test_trend_rejects_unsupported_group_by(client, auth_header_for):
 def test_trend_rejects_unsupported_currency(client, auth_header_for):
     headers = auth_header_for("badcurrency@example.com")
     response = client.get("/dashboard/trend?currency=XYZ&group_by=none", headers=headers)
+    assert response.status_code == 422
+
+
+# --- Attribution (net-worth change over a period) ---------------------------
+
+def _holding_snapshot(taken_at: str, asset_class: str, value: float) -> dict:
+    return {
+        "taken_at": taken_at,
+        "holdings": [
+            {"label": asset_class, "asset_class": asset_class, "quantity": None, "value": value, "currency": "USD", "country": "CA"}
+        ],
+    }
+
+
+def _user_id(db_session, email: str) -> int:
+    return db_session.query(User).filter(User.email == email).one().id
+
+
+def test_attribution_diffs_two_dates_by_group(client, auth_header_for, db_session):
+    headers = auth_header_for("attr-diff@example.com")
+    account_a = _create_account(client, headers, "A")
+    account_b = _create_account(client, headers, "B")
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-01-01", "equity", 1000.0))
+    _post_snapshot(client, headers, account_b, _holding_snapshot("2026-01-15", "bond", 500.0))
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-02-01", "equity", 1500.0))
+
+    result = build_attribution(
+        db_session, _user_id(db_session, "attr-diff@example.com"), "USD", "asset_class",
+        date(2026, 1, 1), date(2026, 2, 1), FakeFXRateProvider(),
+    )
+
+    items = {item.key: item for item in result.items}
+    assert items["equity"].start_value == 1000
+    assert items["equity"].end_value == 1500
+    assert items["equity"].change == 500
+    assert items["bond"].start_value == 0
+    assert items["bond"].end_value == 500
+    assert items["bond"].change == 500
+
+
+def test_attribution_shows_negative_change_for_a_key_that_disappears(client, auth_header_for, db_session):
+    headers = auth_header_for("attr-gone@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-01-01", "crypto", 1000.0))
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-02-01", "equity", 200.0))
+
+    result = build_attribution(
+        db_session, _user_id(db_session, "attr-gone@example.com"), "USD", "asset_class",
+        date(2026, 1, 1), date(2026, 2, 1), FakeFXRateProvider(),
+    )
+
+    crypto = next(i for i in result.items if i.key == "crypto")
+    assert crypto.start_value == 1000
+    assert crypto.end_value == 0
+    assert crypto.change == -1000
+
+
+def test_attribution_group_by_none_returns_one_total_item(client, auth_header_for, db_session):
+    headers = auth_header_for("attr-none@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-01-01", "equity", 1000.0))
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-02-01", "equity", 1500.0))
+
+    result = build_attribution(
+        db_session, _user_id(db_session, "attr-none@example.com"), "USD", "none",
+        date(2026, 1, 1), date(2026, 2, 1), FakeFXRateProvider(),
+    )
+
+    assert [item.key for item in result.items] == ["Total"]
+    assert result.items[0].change == 500
+
+
+def test_attribution_group_by_none_returns_total_even_with_no_data(client, auth_header_for, db_session):
+    auth_header_for("attr-nodata@example.com")  # user exists, has zero snapshots
+
+    result = build_attribution(
+        db_session, _user_id(db_session, "attr-nodata@example.com"), "USD", "none",
+        date(2026, 1, 1), date(2026, 2, 1), FakeFXRateProvider(),
+    )
+
+    assert result.items == [AttributionItem(key="Total", start_value=0.0, end_value=0.0, change=0.0)]
+
+
+def test_attribution_start_date_before_any_data_treats_start_as_empty(client, auth_header_for, db_session):
+    headers = auth_header_for("attr-early@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-02-01", "equity", 1500.0))
+
+    result = build_attribution(
+        db_session, _user_id(db_session, "attr-early@example.com"), "USD", "asset_class",
+        date(2000, 1, 1), date(2026, 2, 1), FakeFXRateProvider(),
+    )
+
+    assert result.items
+    assert all(item.start_value == 0 for item in result.items)
+
+
+def test_attribution_is_unaffected_by_a_relink_between_the_two_dates(client, auth_header_for, db_session):
+    headers = auth_header_for("attr-relink@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-01-01", "equity", 1000.0))
+
+    user_id = _user_id(db_session, "attr-relink@example.com")
+    connection = Connection(user_id=user_id, provider="fake", access_token_encrypted="x")
+    db_session.add(connection)
+    db_session.flush()
+    db_session.query(Account).filter(Account.id == account_a).one().connection_id = connection.id
+    db_session.commit()
+
+    _post_snapshot(client, headers, account_a, _holding_snapshot("2026-02-01", "equity", 1500.0))
+
+    result = build_attribution(
+        db_session, user_id, "USD", "asset_class",
+        date(2026, 1, 1), date(2026, 2, 1), FakeFXRateProvider(),
+    )
+
+    equity = next(i for i in result.items if i.key == "equity")
+    assert equity.start_value == 1000
+    assert equity.end_value == 1500
+    assert equity.change == 500
+
+
+def test_attribution_rejects_start_after_end(client, auth_header_for):
+    headers = auth_header_for("attr-range@example.com")
+    response = client.get(
+        "/dashboard/attribution?currency=USD&group_by=asset_class&start_date=2026-02-01&end_date=2026-01-01",
+        headers=headers,
+    )
+    assert response.status_code == 422
+    assert response.json() == {"detail": "start_date must be on or before end_date"}
+
+
+def test_attribution_rejects_unsupported_group_by(client, auth_header_for):
+    headers = auth_header_for("attr-badgroup@example.com")
+    response = client.get(
+        "/dashboard/attribution?currency=USD&group_by=country&start_date=2026-01-01&end_date=2026-02-01",
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+
+def test_attribution_rejects_unsupported_currency(client, auth_header_for):
+    headers = auth_header_for("attr-badcurrency@example.com")
+    response = client.get(
+        "/dashboard/attribution?currency=XYZ&group_by=none&start_date=2026-01-01&end_date=2026-02-01",
+        headers=headers,
+    )
+    assert response.status_code == 422
+
+
+# --- Risk (concentration and currency exposure) -----------------------------
+
+def _risk_snapshot(taken_at: str, holdings: list[tuple[str, str, float, str]]) -> dict:
+    """holdings: (label, asset_class, value, currency) tuples."""
+    return {
+        "taken_at": taken_at,
+        "holdings": [
+            {"label": label, "asset_class": asset_class, "quantity": None, "value": value, "currency": currency, "country": "CA"}
+            for label, asset_class, value, currency in holdings
+        ],
+    }
+
+
+def test_risk_reports_by_currency_and_largest_holding(client, auth_header_for):
+    headers = auth_header_for("risk-basic@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-01-01", [
+        ("Big ETF", "equity", 800.0, "USD"),
+        ("Savings", "cash", 200.0, "USD"),
+    ]))
+
+    response = client.get("/dashboard/risk?currency=USD", headers=headers)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["by_currency"] == {"USD": 1000.0}
+    assert body["largest_holding"] == {
+        "label": "Big ETF",
+        "asset_class": "equity",
+        "value": 800.0,
+        "pct_of_net_worth": pytest.approx(80.0),
+    }
+
+
+def test_risk_largest_holding_is_across_all_accounts(client, auth_header_for):
+    headers = auth_header_for("risk-multi@example.com")
+    account_a = _create_account(client, headers, "A")
+    account_b = _create_account(client, headers, "B")
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-01-01", [("Cash", "cash", 600.0, "USD")]))
+    _post_snapshot(client, headers, account_b, _risk_snapshot("2026-01-01", [("Stock", "equity", 400.0, "USD")]))
+
+    body = client.get("/dashboard/risk?currency=USD", headers=headers).json()
+
+    assert body["largest_holding"]["label"] == "Cash"
+    assert body["largest_holding"]["pct_of_net_worth"] == pytest.approx(60.0)
+
+
+def test_risk_ignores_superseded_snapshots(client, auth_header_for):
+    headers = auth_header_for("risk-latest@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-01-01", [("Old", "equity", 5000.0, "USD")]))
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-02-01", [("New", "equity", 100.0, "USD")]))
+
+    body = client.get("/dashboard/risk?currency=USD", headers=headers).json()
+
+    assert body["by_currency"] == {"USD": 100.0}
+    assert body["largest_holding"]["label"] == "New"
+    assert body["largest_holding"]["pct_of_net_worth"] == pytest.approx(100.0)
+
+
+def test_risk_with_zero_net_worth_has_no_largest_holding(client, auth_header_for):
+    headers = auth_header_for("risk-empty@example.com")
+    _create_account(client, headers, "Empty")  # no snapshot at all
+
+    response = client.get("/dashboard/risk?currency=USD", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json() == {"by_currency": {}, "largest_holding": None}
+
+
+def test_risk_converts_amounts_with_display_currency(client, auth_header_for, use_fx_provider):
+    headers = auth_header_for("risk-fx@example.com")
+    account_a = _create_account(client, headers, "A")
+    _post_snapshot(client, headers, account_a, _risk_snapshot("2026-01-01", [
+        ("Big ETF", "equity", 800.0, "USD"),
+        ("Savings", "cash", 200.0, "USD"),
+    ]))
+
+    provider = use_fx_provider(FakeFXRateProvider())
+    response = client.get("/dashboard/risk?currency=CAD", headers=headers)
+
+    assert response.status_code == 200
+    assert provider.calls == [("USD", "CAD")]
+    body = response.json()
+    # Keys stay the holding currency; amounts are scaled by USD->CAD (1 / 0.72).
+    assert body["by_currency"] == {"USD": pytest.approx(1000.0 / 0.72)}
+    assert body["largest_holding"]["value"] == pytest.approx(800.0 / 0.72)
+    assert body["largest_holding"]["pct_of_net_worth"] == pytest.approx(80.0)
+
+
+def test_risk_rejects_unsupported_currency(client, auth_header_for):
+    headers = auth_header_for("risk-badcur@example.com")
+    response = client.get("/dashboard/risk?currency=XYZ", headers=headers)
     assert response.status_code == 422

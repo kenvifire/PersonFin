@@ -10,6 +10,7 @@ import 'package:personfin/api/api_client.dart';
 import 'package:personfin/models/account.dart';
 import 'package:personfin/models/snapshot.dart';
 import 'package:personfin/providers/account_detail_provider.dart';
+import 'package:personfin/providers/analysis_provider.dart';
 import 'package:personfin/providers/dashboard_provider.dart';
 import 'package:personfin/screens/account_detail_screen.dart';
 
@@ -44,17 +45,26 @@ SnapshotOut _snapshot({DateTime? takenAt, List<HoldingOut>? holdings}) => Snapsh
           ],
     );
 
-/// [dashboardProvider] defaults to a fresh one backed by [FakeDashboardApi]/
-/// [FakeTargetsApi] — `AccountDetailScreen` reads `DashboardProvider` (Fix
-/// 2: reloading the dashboard after a successful "Confirm no change") from
-/// the same widget tree, so every test needs one available even when it
-/// isn't the thing under test.
-({Widget widget, GoRouter router, DashboardProvider dashboardProvider}) buildSubject(
+/// [dashboardProvider]/[analysisProvider] default to a fresh one each,
+/// backed by [FakeDashboardApi]/[FakeTargetsApi] — `AccountDetailScreen`
+/// reads both `DashboardProvider` and `AnalysisProvider` (Fix 2: reloading
+/// them after a successful "Confirm no change") from the same widget tree,
+/// so every test needs both available even when neither is the thing
+/// under test.
+({
+  Widget widget,
+  GoRouter router,
+  DashboardProvider dashboardProvider,
+  AnalysisProvider analysisProvider
+}) buildSubject(
   AccountDetailProvider provider, {
   DashboardProvider? dashboardProvider,
+  AnalysisProvider? analysisProvider,
 }) {
   final resolvedDashboardProvider = dashboardProvider ??
       DashboardProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi());
+  final resolvedAnalysisProvider = analysisProvider ??
+      AnalysisProvider(dashboardApi: FakeDashboardApi(), targetsApi: FakeTargetsApi());
   final router = GoRouter(
     initialLocation: '/dashboard',
     routes: [
@@ -65,6 +75,7 @@ SnapshotOut _snapshot({DateTime? takenAt, List<HoldingOut>? holdings}) => Snapsh
           providers: [
             ChangeNotifierProvider<AccountDetailProvider>.value(value: provider),
             ChangeNotifierProvider<DashboardProvider>.value(value: resolvedDashboardProvider),
+            ChangeNotifierProvider<AnalysisProvider>.value(value: resolvedAnalysisProvider),
           ],
           child: const AccountDetailScreen(),
         ),
@@ -75,6 +86,7 @@ SnapshotOut _snapshot({DateTime? takenAt, List<HoldingOut>? holdings}) => Snapsh
     widget: MaterialApp.router(routerConfig: router),
     router: router,
     dashboardProvider: resolvedDashboardProvider,
+    analysisProvider: resolvedAnalysisProvider,
   );
 }
 
@@ -408,8 +420,14 @@ void main() {
           DashboardProvider(dashboardApi: dashboardApi, targetsApi: FakeTargetsApi());
       await dashboardProvider.load();
       expect(dashboardApi.callCount, 1);
+      final analysisDashboardApi = FakeDashboardApi();
+      final analysisProvider =
+          AnalysisProvider(dashboardApi: analysisDashboardApi, targetsApi: FakeTargetsApi());
+      await analysisProvider.load();
+      final analysisTrendCallsBefore = analysisDashboardApi.trendCallCount;
 
-      final subject = buildSubject(provider, dashboardProvider: dashboardProvider);
+      final subject = buildSubject(provider,
+          dashboardProvider: dashboardProvider, analysisProvider: analysisProvider);
       await tester.pumpWidget(subject.widget);
       subject.router.push('/accounts/5');
       await tester.pumpAndSettle();
@@ -419,6 +437,8 @@ void main() {
 
       expect(api.capturedConfirmCurrentId, 5);
       expect(dashboardApi.callCount, 2);
+      // Finding 1: AnalysisProvider must reload too.
+      expect(analysisDashboardApi.trendCallCount, greaterThan(analysisTrendCallsBefore));
     });
 
     testWidgets('a 409 confirming no change does not reload the dashboard', (tester) async {

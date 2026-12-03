@@ -30,8 +30,12 @@ from sqlalchemy.orm import Session, joinedload
 from app.models import Account, Snapshot
 from app.schemas.dashboard import (
     AccountSummary,
+    AttributionItem,
+    AttributionOut,
     DashboardOut,
     GroupedTrendOut,
+    LargestHolding,
+    RiskOut,
     TrendPoint,
     TrendSeries,
     TrendSeriesPoint,
@@ -216,3 +220,99 @@ def build_grouped_trend(
     series = [TrendSeries(key=key, points=points) for key, points in points_by_key.items()]
 
     return GroupedTrendOut(series=series)
+
+
+def build_attribution(
+    db: Session,
+    user_id: int,
+    display_currency: str,
+    group_by: str,
+    start_date: Date,
+    end_date: Date,
+    fx_provider: FXRateProvider,
+) -> AttributionOut:
+    """Per-group change in net worth between two dates. Each group's
+    start/end value is its carried-forward value as of that date (0 if
+    nothing existed yet), so a group that disappears shows a negative
+    change."""
+    accounts = (
+        db.query(Account)
+        .options(joinedload(Account.snapshots).joinedload(Snapshot.holdings))
+        .filter(Account.user_id == user_id)
+        .all()
+    )
+    usd_to_display = fx.convert(1.0, USD, display_currency, fx_provider)
+
+    def breakdown_as_of(trend: list[tuple[Date, dict[str, float]]], as_of: Date) -> dict[str, float]:
+        # The trend is sorted by date and each entry is the full state on
+        # that date, so the last entry on or before `as_of` is the answer.
+        latest: dict[str, float] = {}
+        for taken_at, groups in trend:
+            if taken_at <= as_of:
+                latest = groups
+        return latest
+
+    trend = _build_grouped_trend_usd(accounts, group_by)
+    start_breakdown = breakdown_as_of(trend, start_date)
+    end_breakdown = breakdown_as_of(trend, end_date)
+
+    # "none" always has exactly one key, even when no snapshot exists yet.
+    keys = {"Total"} if group_by == "none" else set(start_breakdown) | set(end_breakdown)
+    items = [
+        AttributionItem(
+            key=key,
+            start_value=start_breakdown.get(key, 0.0) * usd_to_display,
+            end_value=end_breakdown.get(key, 0.0) * usd_to_display,
+            change=(end_breakdown.get(key, 0.0) - start_breakdown.get(key, 0.0)) * usd_to_display,
+        )
+        for key in keys
+    ]
+    items.sort(key=lambda item: item.change, reverse=True)
+    return AttributionOut(items=items)
+
+
+def build_risk(
+    db: Session,
+    user_id: int,
+    display_currency: str,
+    fx_provider: FXRateProvider,
+) -> RiskOut:
+    """Raw concentration inputs: each currency's current total, and the
+    single largest holding across all accounts as a share of net worth.
+    Thresholds for what counts as risky live in the frontend."""
+    accounts = (
+        db.query(Account)
+        .options(joinedload(Account.snapshots).joinedload(Snapshot.holdings))
+        .filter(Account.user_id == user_id)
+        .all()
+    )
+    usd_to_display = fx.convert(1.0, USD, display_currency, fx_provider)
+
+    net_worth_usd = 0.0
+    by_currency_usd: dict[str, float] = defaultdict(float)
+    largest: tuple[str, str, float] | None = None  # (label, asset_class, value_usd)
+
+    for account in accounts:
+        latest = _latest_snapshot(account)
+        if latest is None:
+            continue
+        net_worth_usd += _snapshot_total_usd(latest)
+        for holding in latest.holdings:
+            by_currency_usd[holding.currency] += holding.value_usd
+            if largest is None or holding.value_usd > largest[2]:
+                largest = (holding.label, holding.asset_class, holding.value_usd)
+
+    largest_holding = None
+    if largest is not None and net_worth_usd > 0:
+        label, asset_class, value_usd = largest
+        largest_holding = LargestHolding(
+            label=label,
+            asset_class=asset_class,
+            value=value_usd * usd_to_display,
+            pct_of_net_worth=value_usd / net_worth_usd * 100,
+        )
+
+    return RiskOut(
+        by_currency={currency: total * usd_to_display for currency, total in by_currency_usd.items()},
+        largest_holding=largest_holding,
+    )

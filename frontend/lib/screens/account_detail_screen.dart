@@ -6,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../models/account.dart';
 import '../models/snapshot.dart';
 import '../providers/account_detail_provider.dart';
+import '../providers/analysis_provider.dart';
 import '../providers/dashboard_provider.dart';
 
 /// Shown after tapping an account in the dashboard's breakdown list: the
@@ -212,6 +213,7 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
     // `errorMessage` — reading it fresh below avoids relying on `context`
     // if the widget were ever unmounted mid-call.
     final dashboardProvider = context.read<DashboardProvider>();
+    final analysisProvider = context.read<AnalysisProvider>();
     await provider.confirmNoChange();
     if (!mounted) return;
     if (provider.errorMessage != null) {
@@ -219,9 +221,11 @@ class _AccountDetailScreenState extends State<AccountDetailScreen> {
       return;
     }
     // A new snapshot was just created dated today — the dashboard's net
-    // worth/staleness must reflect it without waiting for the user to
-    // navigate back and trigger a reload some other way.
+    // worth/staleness, and the Analysis tab's trend/attribution/risk data,
+    // must reflect it without waiting for the user to navigate back and
+    // trigger a reload some other way.
     await dashboardProvider.load();
+    await analysisProvider.load();
   }
 
   Future<void> _confirmDelete(AccountDetailProvider provider) async {

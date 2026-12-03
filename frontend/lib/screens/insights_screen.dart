@@ -3,6 +3,7 @@ import 'package:go_router/go_router.dart';
 import 'package:provider/provider.dart';
 
 import '../models/insights.dart';
+import '../providers/analysis_provider.dart';
 import '../providers/dashboard_provider.dart';
 import '../providers/insights_provider.dart';
 import '../providers/todos_provider.dart';
@@ -159,13 +160,19 @@ class _InsightsScreenState extends State<InsightsScreen> {
     );
   }
 
-  /// Saves the target, then refreshes the dashboard's drift banner too —
-  /// InsightsProvider refreshes its own drift, but DashboardProvider holds
-  /// a separately fetched copy.
+  /// Saves the target, then refreshes the dashboard's drift banner (and
+  /// the Analysis tab, whose allocation-drift chart/risk flags also
+  /// depend on targets) too — InsightsProvider refreshes its own drift,
+  /// but DashboardProvider and AnalysisProvider each hold a separately
+  /// fetched copy.
   Future<void> _updateTarget(InsightsProvider provider, String assetClass, double value) async {
     final dashboardProvider = context.read<DashboardProvider>();
+    final analysisProvider = context.read<AnalysisProvider>();
     final saved = await provider.updateTarget(assetClass, value);
-    if (saved) await dashboardProvider.refreshDrift();
+    if (saved) {
+      await dashboardProvider.refreshDrift();
+      await analysisProvider.load();
+    }
   }
 
   /// `actualPct = byAssetClass[assetClass] / netWorth * 100`, guarding

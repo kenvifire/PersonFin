@@ -10,6 +10,7 @@ import 'providers/dashboard_provider.dart';
 import 'providers/projection_provider.dart';
 import 'providers/upload_flow_provider.dart';
 import 'screens/account_detail_screen.dart';
+import 'screens/analysis_screen.dart';
 import 'screens/connections_screen.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/home_shell.dart';
@@ -68,6 +69,10 @@ GoRouter buildRouter(
             GoRoute(
               path: '/insights',
               builder: (c, s) => const InsightsScreen(),
+            ),
+            GoRoute(
+              path: '/analysis',
+              builder: (c, s) => const AnalysisScreen(),
             ),
           ],
         ),

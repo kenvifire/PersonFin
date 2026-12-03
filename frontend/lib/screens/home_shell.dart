@@ -3,11 +3,11 @@ import 'package:go_router/go_router.dart';
 
 import '../widgets/sign_out_button.dart';
 
-/// The authenticated-app shell: a bottom tab bar (Dashboard, Insights)
-/// wrapping whichever branch screen [child] is. Used as the builder for the
-/// `ShellRoute` in [buildRouter].
+/// The authenticated-app shell: a bottom tab bar (Dashboard, Insights,
+/// Analysis) wrapping whichever branch screen [child] is. Used as the
+/// builder for the `ShellRoute` in [buildRouter].
 ///
-/// Each tab screen owns its `AppBar`; both include a [SignOutButton].
+/// Each tab screen owns its `AppBar`; all three include a [SignOutButton].
 class HomeShell extends StatelessWidget {
   final Widget child;
 
@@ -16,7 +16,11 @@ class HomeShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final location = GoRouterState.of(context).matchedLocation;
-    final currentIndex = location == '/insights' ? 1 : 0;
+    final currentIndex = switch (location) {
+      '/insights' => 1,
+      '/analysis' => 2,
+      _ => 0,
+    };
 
     return Scaffold(
       body: child,
@@ -31,12 +35,19 @@ class HomeShell extends StatelessWidget {
             icon: Icon(Icons.insights),
             label: 'Insights',
           ),
+          BottomNavigationBarItem(
+            icon: Icon(Icons.analytics),
+            label: 'Analysis',
+          ),
         ],
         onTap: (index) {
-          if (index == 0) {
-            context.go('/dashboard');
-          } else {
-            context.go('/insights');
+          switch (index) {
+            case 0:
+              context.go('/dashboard');
+            case 1:
+              context.go('/insights');
+            default:
+              context.go('/analysis');
           }
         },
       ),

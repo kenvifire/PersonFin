@@ -65,17 +65,53 @@ List<DriftFlag> driftFor(String currency) => [
       DriftFlag(assetClass: 'Equity', targetPct: 60.0, actualPct: 65.0, deltaPct: 5.0),
     ];
 
+List<AttributionItem> attributionFor() => [
+      AttributionItem(key: 'equity', startValue: 1000.0, endValue: 1200.0, change: 200.0),
+    ];
+
+RiskSummary riskFor() => RiskSummary(
+      byCurrency: {'CAD': 1000.0},
+      largestHolding:
+          LargestHolding(label: 'Big ETF', assetClass: 'Equity', value: 800.0, pctOfNetWorth: 80.0),
+    );
+
 class FakeDashboardApi implements DashboardApiBase {
   final DashboardData? fixedData;
   final Object? error;
   final GroupedTrend? fixedTrend;
   final Object? trendError;
+
+  /// Per-`groupBy` trend responses, keyed by the `groupBy` argument. Takes
+  /// precedence over [fixedTrend] when the requested `groupBy` has an
+  /// entry — lets a test give different series for e.g. `'asset_class'`
+  /// and `'none'` in the same fake, which `AnalysisProvider.load()` needs
+  /// (it calls `getTrend` with both).
+  final Map<String, GroupedTrend>? fixedTrendByGroup;
+  final List<AttributionItem>? fixedAttribution;
+  final Object? attributionError;
+  final RiskSummary? fixedRisk;
+  final Object? riskError;
   String? lastRequestedCurrency;
   String? lastRequestedGroupBy;
+  String? lastAttributionGroupBy;
+  DateTime? lastAttributionStartDate;
+  DateTime? lastAttributionEndDate;
   int callCount = 0;
   int trendCallCount = 0;
+  int attributionCallCount = 0;
+  int riskCallCount = 0;
 
-  FakeDashboardApi({this.fixedData, this.error, this.fixedTrend, this.trendError});
+  FakeDashboardApi({
+    this.fixedData,
+    this.error,
+    this.fixedTrend,
+    this.trendError,
+    this.fixedTrendByGroup,
+    this.fixedAttribution,
+    this.attributionError,
+    this.fixedRisk,
+    this.riskError,
+  });
 
   @override
   Future<DashboardData> getDashboard(String currency) async {
@@ -95,6 +131,10 @@ class FakeDashboardApi implements DashboardApiBase {
     if (trendError != null) {
       throw trendError!;
     }
+    final byGroup = fixedTrendByGroup;
+    if (byGroup != null && byGroup.containsKey(groupBy)) {
+      return byGroup[groupBy]!;
+    }
     return fixedTrend ??
         GroupedTrend(series: [
           TrendSeries(key: 'equity', points: [
@@ -102,6 +142,122 @@ class FakeDashboardApi implements DashboardApiBase {
           ]),
         ]);
   }
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+      String currency, String groupBy, DateTime startDate, DateTime endDate) async {
+    lastRequestedCurrency = currency;
+    lastAttributionGroupBy = groupBy;
+    lastAttributionStartDate = startDate;
+    lastAttributionEndDate = endDate;
+    attributionCallCount++;
+    if (attributionError != null) {
+      throw attributionError!;
+    }
+    return fixedAttribution ?? attributionFor();
+  }
+
+  @override
+  Future<RiskSummary> getRisk(String currency) async {
+    lastRequestedCurrency = currency;
+    riskCallCount++;
+    if (riskError != null) {
+      throw riskError!;
+    }
+    return fixedRisk ?? riskFor();
+  }
+}
+
+/// [DashboardApiBase] whose `getRisk` waits on [gate] before returning, so a
+/// test can interleave another call (e.g. a reset) while an
+/// `AnalysisProvider.load()` is in flight. `getTrend`/`getAttribution`
+/// resolve immediately with fixed data so `load()`'s `Future.wait` only
+/// blocks on `getRisk` — mirrors `GatedDashboardApi`.
+class GatedAnalysisDashboardApi implements DashboardApiBase {
+  final gate = Completer<void>();
+
+  @override
+  Future<DashboardData> getDashboard(String currency) async => dashboardFor(currency);
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async => GroupedTrend(series: []);
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+          String currency, String groupBy, DateTime startDate, DateTime endDate) async =>
+      [];
+
+  @override
+  Future<RiskSummary> getRisk(String currency) async {
+    await gate.future;
+    return RiskSummary(byCurrency: {}, largestHolding: null);
+  }
+}
+
+/// [DashboardApiBase] whose `getAttribution` gates only its *first* call on
+/// [gate] before returning; every later call resolves immediately. Lets a
+/// test simulate two rapid `AnalysisProvider.setPeriod` calls resolving out
+/// of request order — mirrors `GatedTrendDashboardApi`'s "only the first
+/// call gates" semantics exactly, for the same reason (see its doc
+/// comment). Each response's single item's `key` encodes which call (by
+/// issue order, not arrival order) produced it, so a test can tell which
+/// call's result ended up written to the provider.
+class GatedAttributionDashboardApi implements DashboardApiBase {
+  final gate = Completer<void>();
+  int _getAttributionCallCount = 0;
+
+  @override
+  Future<DashboardData> getDashboard(String currency) async => dashboardFor(currency);
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async => GroupedTrend(series: []);
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+      String currency, String groupBy, DateTime startDate, DateTime endDate) async {
+    final callNumber = ++_getAttributionCallCount;
+    if (callNumber == 1) {
+      await gate.future;
+    }
+    return [AttributionItem(key: 'call-$callNumber', startValue: 0, endValue: 0, change: 0)];
+  }
+
+  @override
+  Future<RiskSummary> getRisk(String currency) async =>
+      RiskSummary(byCurrency: {}, largestHolding: null);
+}
+
+/// [DashboardApiBase] whose `getAttribution` gates only its *first* call
+/// (simulating a `setPeriod()` fetch) on [gate]; every later call (e.g.
+/// `load()`'s own `getAttribution`) resolves immediately with distinct
+/// data. Lets a test simulate `load()` starting and finishing while an
+/// earlier `setPeriod()` fetch is still in flight, then letting that
+/// stale response land late, to confirm it does not overwrite what
+/// `load()` wrote.
+class GatedPeriodVsLoadDashboardApi implements DashboardApiBase {
+  final gate = Completer<void>();
+  int _getAttributionCallCount = 0;
+
+  @override
+  Future<DashboardData> getDashboard(String currency) async => dashboardFor(currency);
+
+  @override
+  Future<GroupedTrend> getTrend(String currency, String groupBy) async => GroupedTrend(series: []);
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+      String currency, String groupBy, DateTime startDate, DateTime endDate) async {
+    final callNumber = ++_getAttributionCallCount;
+    if (callNumber == 1) {
+      await gate.future;
+      return [AttributionItem(key: 'from-setPeriod', startValue: 0, endValue: 0, change: 0)];
+    }
+    return [AttributionItem(key: 'from-load', startValue: 0, endValue: 0, change: 0)];
+  }
+
+  @override
+  Future<RiskSummary> getRisk(String currency) async =>
+      RiskSummary(byCurrency: {}, largestHolding: null);
 }
 
 List<AllocationTarget> targetsFor() => [
@@ -117,6 +273,7 @@ class FakeTargetsApi implements TargetsApiBase {
   final Object? updateTargetError;
   String? lastRequestedCurrency;
   int callCount = 0;
+  int listTargetsCallCount = 0;
   String? lastUpdatedAssetClass;
   double? lastUpdatedTargetPct;
 
@@ -140,6 +297,7 @@ class FakeTargetsApi implements TargetsApiBase {
 
   @override
   Future<List<AllocationTarget>> listTargets() async {
+    listTargetsCallCount++;
     if (listTargetsError != null) {
       throw listTargetsError!;
     }
@@ -332,6 +490,15 @@ class GatedDashboardApi implements DashboardApiBase {
   Future<GroupedTrend> getTrend(String currency, String groupBy) async {
     throw UnimplementedError('GatedDashboardApi.getTrend is not used by these tests');
   }
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+          String currency, String groupBy, DateTime startDate, DateTime endDate) =>
+      throw UnimplementedError('GatedDashboardApi.getAttribution is not used by these tests');
+
+  @override
+  Future<RiskSummary> getRisk(String currency) =>
+      throw UnimplementedError('GatedDashboardApi.getRisk is not used by these tests');
 }
 
 /// [DashboardApiBase] whose `getTrend` gates only its *first* call on
@@ -371,6 +538,15 @@ class GatedTrendDashboardApi implements DashboardApiBase {
       ]),
     ]);
   }
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+          String currency, String groupBy, DateTime startDate, DateTime endDate) =>
+      throw UnimplementedError('GatedTrendDashboardApi.getAttribution is not used by these tests');
+
+  @override
+  Future<RiskSummary> getRisk(String currency) =>
+      throw UnimplementedError('GatedTrendDashboardApi.getRisk is not used by these tests');
 }
 
 /// [InsightsApiBase] whose `project` waits on [gate] before returning, so a

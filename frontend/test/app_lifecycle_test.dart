@@ -102,6 +102,19 @@ class BackendDashboardApi implements DashboardApiBase {
     await backend.respond();
     return GroupedTrend(series: []);
   }
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+      String currency, String groupBy, DateTime startDate, DateTime endDate) async {
+    await backend.respond();
+    return [];
+  }
+
+  @override
+  Future<RiskSummary> getRisk(String currency) async {
+    await backend.respond();
+    return RiskSummary(byCurrency: {}, largestHolding: null);
+  }
 }
 
 class BackendTargetsApi implements TargetsApiBase {

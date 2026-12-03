@@ -43,6 +43,14 @@ class _GroupBySensitiveDashboardApi implements DashboardApiBase {
   @override
   Future<GroupedTrend> getTrend(String currency, String groupBy) async =>
       trendsByGroupBy[groupBy] ?? GroupedTrend(series: []);
+
+  @override
+  Future<List<AttributionItem>> getAttribution(
+          String currency, String groupBy, DateTime startDate, DateTime endDate) =>
+      throw UnimplementedError();
+
+  @override
+  Future<RiskSummary> getRisk(String currency) => throw UnimplementedError();
 }
 
 /// Wraps [DashboardScreen] in the provider it reads and a minimal GoRouter
